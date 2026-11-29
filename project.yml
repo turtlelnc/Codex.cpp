@@ -1,0 +1,116 @@
+name: CodexPrototype
+options:
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
+    CLANG_C_LANGUAGE_STANDARD: gnu99
+    TARGETED_DEVICE_FAMILY: "1,2"
+packages:
+  WasmWebViewRuntime:
+    path: Vendor/WasmWebViewRuntime
+targets:
+  CodexPrototype:
+    type: application
+    platform: iOS
+    dependencies:
+      - package: WasmWebViewRuntime
+        product: WasmWebViewRuntime
+      - package: WasmWebViewRuntime
+        product: WasmRuntimeCore
+    sources:
+      - path: App
+      - path: LocalToolchain
+        type: folder
+        buildPhase: resources
+      - path: Fonts
+        type: folder
+        buildPhase: resources
+      - path: WasmInputs
+        type: folder
+        buildPhase: resources
+      - path: Baseline/core/core_api.cpp
+      - path: Baseline/runtime/wasm3-src/source
+        includes: ["m3_*.c"]
+      - path: Vendor/uvwasi/src
+        includes: ["*.c"]
+      - path: Vendor/libuv/src/fs-poll.c
+      - path: Vendor/libuv/src/idna.c
+      - path: Vendor/libuv/src/inet.c
+      - path: Vendor/libuv/src/random.c
+      - path: Vendor/libuv/src/strscpy.c
+      - path: Vendor/libuv/src/strtok.c
+      - path: Vendor/libuv/src/thread-common.c
+      - path: Vendor/libuv/src/threadpool.c
+      - path: Vendor/libuv/src/timer.c
+      - path: Vendor/libuv/src/uv-common.c
+      - path: Vendor/libuv/src/uv-data-getter-setters.c
+      - path: Vendor/libuv/src/version.c
+      - path: Vendor/libuv/src/unix/async.c
+      - path: Vendor/libuv/src/unix/core.c
+      - path: Vendor/libuv/src/unix/dl.c
+      - path: Vendor/libuv/src/unix/fs.c
+      - path: Vendor/libuv/src/unix/getaddrinfo.c
+      - path: Vendor/libuv/src/unix/getnameinfo.c
+      - path: Vendor/libuv/src/unix/loop-watcher.c
+      - path: Vendor/libuv/src/unix/loop.c
+      - path: Vendor/libuv/src/unix/pipe.c
+      - path: Vendor/libuv/src/unix/poll.c
+      - path: Vendor/libuv/src/unix/process.c
+      - path: Vendor/libuv/src/unix/random-devurandom.c
+      - path: Vendor/libuv/src/unix/signal.c
+      - path: Vendor/libuv/src/unix/stream.c
+      - path: Vendor/libuv/src/unix/tcp.c
+      - path: Vendor/libuv/src/unix/thread.c
+      - path: Vendor/libuv/src/unix/tty.c
+      - path: Vendor/libuv/src/unix/udp.c
+      - path: Vendor/libuv/src/unix/darwin-proctitle.c
+      - path: Vendor/libuv/src/unix/darwin.c
+      - path: Vendor/libuv/src/unix/fsevents.c
+      - path: Vendor/libuv/src/unix/proctitle.c
+      - path: Vendor/libuv/src/unix/bsd-ifaddrs.c
+      - path: Vendor/libuv/src/unix/kqueue.c
+      - path: Vendor/libuv/src/unix/random-getentropy.c
+    settings:
+      configs:
+        Debug:
+          INFOPLIST_FILE: Config/Info.Debug.plist
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.codex.iosprototype
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Config/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: App/CoreBridge.h
+        CODE_SIGN_STYLE: Automatic
+        GCC_OPTIMIZATION_LEVEL: "2"
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) d_m3HasUVWASI CODEX_CORE_TEST_HOOKS _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE _DARWIN_UNLIMITED_SELECT=1 _DARWIN_USE_64_BIT_INODE=1"
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Baseline/core"
+          - "$(SRCROOT)/Baseline/runtime/wasm3-src/source"
+          - "$(SRCROOT)/Vendor/uvwasi/include"
+          - "$(SRCROOT)/Vendor/libuv/include"
+          - "$(SRCROOT)/Vendor/libuv/src"
+  CodexPrototypeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: UITests
+    dependencies:
+      - target: CodexPrototype
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.codex.iosprototype.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  CodexPrototype:
+    build:
+      targets:
+        CodexPrototype: all
+    run:
+      config: Debug
+    test:
+      targets:
+        - CodexPrototypeUITests

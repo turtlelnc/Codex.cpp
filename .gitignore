@@ -1,0 +1,9 @@
+DerivedData/
+*.xcuserstate
+xcuserdata/
+Baseline/work/
+Baseline/logs/
+
+.DS_Store
+
+/LocalToolchain/

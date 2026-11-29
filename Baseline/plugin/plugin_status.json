@@ -1,0 +1,38 @@
+{
+  "plugin_id": "codex.cpp.plugin_status",
+  "abi_version": 1,
+  "entry": "plugin_status_run",
+  "required_capabilities": [
+    "core.read_selected_file"
+  ],
+  "status_codes": {
+    "success": ">= 0 (file length; empty file is 0)",
+    "denied": -1,
+    "invalid_buffer": -2,
+    "read_failure": -3,
+    "limit_exceeded": -4
+  },
+  "host_import": {
+    "module": "core",
+    "name": "read_selected_file",
+    "signature": "i32(i32 buffer_offset, i32 capacity, i32 out_len_offset)",
+    "result_codes": {
+      "ok": 0,
+      "denied": 1,
+      "invalid_buffer": 2,
+      "read_failure": 3,
+      "limit_exceeded": 4
+    }
+  },
+  "limits": {
+    "static_buffer_bytes": 64,
+    "max_read_bytes": 64
+  },
+  "exports": [
+    "plugin_status_run",
+    "plugin_status_probe"
+  ],
+  "test_exports": [
+    "plugin_status_probe"
+  ]
+}

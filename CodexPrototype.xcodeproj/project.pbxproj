@@ -1,0 +1,900 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		04C28421366DFB4A1368DD86 /* Fonts in Resources */ = {isa = PBXBuildFile; fileRef = 9B7D00EFBB8EDE851BDC62C6 /* Fonts */; };
+		05459D7C6B3383C78128537E /* m3_bind.c in Sources */ = {isa = PBXBuildFile; fileRef = 87F742E9EA3C319E6400FF26 /* m3_bind.c */; };
+		056FBB71DA3E31474E683F52 /* darwin-proctitle.c in Sources */ = {isa = PBXBuildFile; fileRef = F3BA7ECC61A9863CBA3A3A13 /* darwin-proctitle.c */; };
+		05FFEDF4CAD207751F9664D7 /* m3_validate.c in Sources */ = {isa = PBXBuildFile; fileRef = D38E4777FE0472F405B9EFA9 /* m3_validate.c */; };
+		0D2342090285B5E66AEB980A /* version.c in Sources */ = {isa = PBXBuildFile; fileRef = 7856D6A745057911151C2417 /* version.c */; };
+		0E56DDC8D50E758A12858BA6 /* kqueue.c in Sources */ = {isa = PBXBuildFile; fileRef = D26A1811877B07FBF47CEBAC /* kqueue.c */; };
+		101612F9FA62B83D197084FB /* m3_code.c in Sources */ = {isa = PBXBuildFile; fileRef = B68D289038AA5EFAD2C32A69 /* m3_code.c */; };
+		1038A9434AC8AD9D6DF46014 /* poll_oneoff.c in Sources */ = {isa = PBXBuildFile; fileRef = BC22E59D947EB73B7229ADE2 /* poll_oneoff.c */; };
+		1176FD419FD1B4B86E314018 /* tcp.c in Sources */ = {isa = PBXBuildFile; fileRef = 4123F177D9AC5309E6C7E5D2 /* tcp.c */; };
+		14ECEF41DEE92D4A0B669F11 /* wasi_rights.c in Sources */ = {isa = PBXBuildFile; fileRef = E304882639B44B4C821032CE /* wasi_rights.c */; };
+		15AC452E82305E10D1E62DAA /* LocalModelSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9F309DA2463275F94C04221 /* LocalModelSettings.swift */; };
+		1DBEA58037367417F0D4A04F /* m3_env.c in Sources */ = {isa = PBXBuildFile; fileRef = 3408ABA103816849BF990F31 /* m3_env.c */; };
+		24D1F893B3D1CF9B4942A650 /* poll.c in Sources */ = {isa = PBXBuildFile; fileRef = 44D93EA38C0347823D49D0C8 /* poll.c */; };
+		2D5FA3EC5F260D0540B5A7E3 /* m3_info.c in Sources */ = {isa = PBXBuildFile; fileRef = 4EDEB2AF7A9D346E765CCF0C /* m3_info.c */; };
+		3257038E08ABD2246DA468BA /* darwin.c in Sources */ = {isa = PBXBuildFile; fileRef = 376F242FB9685DE159E647AA /* darwin.c */; };
+		341729539F5B36C48075A0D3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CB2C496AAC33274CC87D831F /* Assets.xcassets */; };
+		3565688DCAB1A2CE5BD1D521 /* dl.c in Sources */ = {isa = PBXBuildFile; fileRef = ACD9A57D0DC3F688DFD6B80F /* dl.c */; };
+		36C3D01F585098C0E22D3540 /* ProjectSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BED290CF8AD233BD4AD6DC51 /* ProjectSettingsView.swift */; };
+		3A68A1E06FA84609D0658E71 /* path_resolver.c in Sources */ = {isa = PBXBuildFile; fileRef = 314EA96DB433E454787C517D /* path_resolver.c */; };
+		4058F81530071038753C155E /* core_api.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BB59CABD961A881A03D262CF /* core_api.cpp */; };
+		40E9FF71D3027EF3F5EE6621 /* strscpy.c in Sources */ = {isa = PBXBuildFile; fileRef = 7751C5CAC0D7B826A5D93203 /* strscpy.c */; };
+		418D504FD02897D3BFA3E0E5 /* uv_mapping.c in Sources */ = {isa = PBXBuildFile; fileRef = B2A41B2EF205F1FD82967869 /* uv_mapping.c */; };
+		46E252C577B5A5EE400CEC23 /* RemoteAgentModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3295DDE5318B95296A05D99A /* RemoteAgentModel.swift */; };
+		480DCF5EFC9C7D02EA69341D /* core.c in Sources */ = {isa = PBXBuildFile; fileRef = 8EAAD80800FA47A00898BA6B /* core.c */; };
+		4AAD21531B5A6A74E2BA5D61 /* async.c in Sources */ = {isa = PBXBuildFile; fileRef = 1E5C0D6A117C38777E66E017 /* async.c */; };
+		4D2785BE83A4304135E23BDF /* WorkspaceModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1F16FED23852BA74382E2B6 /* WorkspaceModelPicker.swift */; };
+		4D75D143B7A68CD0D1082B58 /* random-getentropy.c in Sources */ = {isa = PBXBuildFile; fileRef = C411D97CF05CED11CEFA2C38 /* random-getentropy.c */; };
+		511EE364B097297BEC86D38B /* bsd-ifaddrs.c in Sources */ = {isa = PBXBuildFile; fileRef = 3095359021FE89050F28C965 /* bsd-ifaddrs.c */; };
+		57B034BE38389CD9A807B19D /* CodexLocalAgentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62D922B6E7BD55D203569E0C /* CodexLocalAgentUITests.swift */; };
+		59C6CE740D0086276E3AB2EB /* RemoteAgentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0925378FB9E43A1883185239 /* RemoteAgentView.swift */; };
+		5A30E6756C56A7D201CE73A8 /* loop-watcher.c in Sources */ = {isa = PBXBuildFile; fileRef = 66CB70160FA5FC5392CE399E /* loop-watcher.c */; };
+		5E002756CD83D598166BBEC8 /* PluginSourceZIP.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE6D1108BAD86CB9A4AFE518 /* PluginSourceZIP.swift */; };
+		60F64A742982AC50A302423F /* idna.c in Sources */ = {isa = PBXBuildFile; fileRef = F195E605CAC84EB03031BDD3 /* idna.c */; };
+		61CBAAB2931BCBE4103AD43E /* WasmRuntimeCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5B9BAB589555E68C26FC1732 /* WasmRuntimeCore */; };
+		635785FA82DC934A96D18C56 /* random-devurandom.c in Sources */ = {isa = PBXBuildFile; fileRef = 84585715E1A54FA44F270EBB /* random-devurandom.c */; };
+		6419284904AEE454E4C07395 /* signal.c in Sources */ = {isa = PBXBuildFile; fileRef = CFBA4223C8A6246F72746290 /* signal.c */; };
+		657B0BDE9FA267512F294388 /* LocalCodexAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 141922430C982F52E3B469D2 /* LocalCodexAuth.swift */; };
+		6D4B6E4FA7C14C7C1776490A /* WorkspaceDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8C3ECEE7B9D1A43EF437418 /* WorkspaceDesign.swift */; };
+		6F047C6EE93B8681B6B41E4F /* uv-common.c in Sources */ = {isa = PBXBuildFile; fileRef = AABE8FFD037BC87B380D13C8 /* uv-common.c */; };
+		765174EB891C6B413CA6036A /* TeamStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18D9DA3C20D3E3207BB6196D /* TeamStorage.swift */; };
+		79572353AC6AED0169F76190 /* LocalModelClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 881CF711D8BEF79DC5D1DA8A /* LocalModelClient.swift */; };
+		7A50AA11B354630A243A4C99 /* LocalToolchain in Resources */ = {isa = PBXBuildFile; fileRef = 5B425D3E5684E6EBDF269A78 /* LocalToolchain */; };
+		7CF50AD159C24FA726E9FAD3 /* AcceptanceSuite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4D6750CCBA018E6A9D665DD6 /* AcceptanceSuite.cpp */; };
+		83E178E5A70552457FA67E3B /* process.c in Sources */ = {isa = PBXBuildFile; fileRef = E7500E9B1101CC2BF4CB338E /* process.c */; };
+		89EC17B5B7D61AB69051D106 /* CodexRemoteUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AADFE8EDC95F218B8DA9E556 /* CodexRemoteUITests.swift */; };
+		8E77964F913CA79231531BD3 /* m3_api_meta_wasi.c in Sources */ = {isa = PBXBuildFile; fileRef = 739B301EC1216B0B236758FD /* m3_api_meta_wasi.c */; };
+		8F70005802EDB1D638F8F0C1 /* m3_module.c in Sources */ = {isa = PBXBuildFile; fileRef = E2B4CD57D82D691A4B1EE0A5 /* m3_module.c */; };
+		90A6D62471EC5020BC81BF82 /* inet.c in Sources */ = {isa = PBXBuildFile; fileRef = F9A92484CB6672071A783ED8 /* inet.c */; };
+		9EA4ED2BBD08E04E111EEEDF /* fd_table.c in Sources */ = {isa = PBXBuildFile; fileRef = 362C54478554EE5D2A50FDC0 /* fd_table.c */; };
+		A31B33E3110D29B1D6C12DE9 /* thread-common.c in Sources */ = {isa = PBXBuildFile; fileRef = 61B13EE43C312FADFC60707C /* thread-common.c */; };
+		A71E8139E0EEB80788FD998B /* CodexPrototypeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90E5F39614700E03D19AE8C4 /* CodexPrototypeApp.swift */; };
+		A74BAF6CF8009DA5215A2880 /* CoreBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 5F8B91FF81FC41E9280B94B7 /* CoreBridge.mm */; };
+		A904321024D2A9325E4513B8 /* getaddrinfo.c in Sources */ = {isa = PBXBuildFile; fileRef = 9C66E456B36C2A93519D5E3E /* getaddrinfo.c */; };
+		ACE824F194C02B765B66126F /* m3_api_libc.c in Sources */ = {isa = PBXBuildFile; fileRef = 9653B69716D1C70F9422560E /* m3_api_libc.c */; };
+		AD299111D7FB31FEB0C21E2F /* strtok.c in Sources */ = {isa = PBXBuildFile; fileRef = E1C63CF5862057996DD8C57F /* strtok.c */; };
+		AF81551BD06A99F8D1978D94 /* loop.c in Sources */ = {isa = PBXBuildFile; fileRef = 55BFC4B8DFE1AECE498B04A8 /* loop.c */; };
+		B31CE1CCF764AC506D99AB1B /* fs-poll.c in Sources */ = {isa = PBXBuildFile; fileRef = 2EC98898B2F4C503D8CB8075 /* fs-poll.c */; };
+		B36ECA98BDFC1A716EBEF947 /* wasi_serdes.c in Sources */ = {isa = PBXBuildFile; fileRef = DBF90B3226EEC0EDCBF481AE /* wasi_serdes.c */; };
+		B69A42374B16320D0635912A /* threadpool.c in Sources */ = {isa = PBXBuildFile; fileRef = 1D0E72D2CA04EDAA7970658D /* threadpool.c */; };
+		B893D2D18650CA148CC47847 /* m3_function.c in Sources */ = {isa = PBXBuildFile; fileRef = AA25253434874ECE243D5AD5 /* m3_function.c */; };
+		BB783CCD296B21FA4602615E /* tty.c in Sources */ = {isa = PBXBuildFile; fileRef = 1DC4FE692E6B5A1791313047 /* tty.c */; };
+		C0F6AC426291F4BB6223CF0C /* PluginSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E954C30B609324EE90F2B62 /* PluginSettingsView.swift */; };
+		C4742989A5AFD6DC6900A5C5 /* m3_api_uvwasi.c in Sources */ = {isa = PBXBuildFile; fileRef = A954CA7E9EDF95438961E087 /* m3_api_uvwasi.c */; };
+		C6249F258C5198723671FC99 /* CodexPrototypeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C05937258D1B48156A788AB /* CodexPrototypeUITests.swift */; };
+		C7D8B600CAF0E981611EDDA2 /* fsevents.c in Sources */ = {isa = PBXBuildFile; fileRef = 61E0D2C462CF4256347CAF18 /* fsevents.c */; };
+		C82C216C9D83D2F3F3279A9C /* m3_api_tracer.c in Sources */ = {isa = PBXBuildFile; fileRef = 42EBF9FE7E5788CC219B1785 /* m3_api_tracer.c */; };
+		D3F816F227F0BFFA59F18134 /* PluginWorkshop.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADC466DE252511A89C272C3E /* PluginWorkshop.swift */; };
+		D4E43A67DE65867B43A07BDB /* m3_exec.c in Sources */ = {isa = PBXBuildFile; fileRef = 1FF0A93265FE9AEC83841BBE /* m3_exec.c */; };
+		D56B437C86F23C102825A103 /* uv-data-getter-setters.c in Sources */ = {isa = PBXBuildFile; fileRef = 4AF21AA0B1C02AFC1ABDFCC1 /* uv-data-getter-setters.c */; };
+		D5DD9AEA07FB71D758E49ACE /* m3_compile.c in Sources */ = {isa = PBXBuildFile; fileRef = F910430201D5C6BA55C56345 /* m3_compile.c */; };
+		D666CC0F5CE87D96BB67E8F1 /* LocalExecution.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35C766FBBE6FCB477077B0C1 /* LocalExecution.swift */; };
+		D93B65A68F7E94BFBA5F7E90 /* stream.c in Sources */ = {isa = PBXBuildFile; fileRef = 6670355F7D0E52048853E755 /* stream.c */; };
+		DA27B67DFEDEB44676BBE7B2 /* m3_core.c in Sources */ = {isa = PBXBuildFile; fileRef = A9E88505ECA8E64218300E5B /* m3_core.c */; };
+		DBB8AFB01546F2E7F9E4FF46 /* random.c in Sources */ = {isa = PBXBuildFile; fileRef = 40EE9BB378387BD962007C95 /* random.c */; };
+		DCA1C51E3B127C30FDB2E4C0 /* NumberedSourceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D9FB7D07AE361B2B42EFF8 /* NumberedSourceEditor.swift */; };
+		DE4C7BA764AF379804623BF7 /* TeamAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83D36A49079638A12F93BF7D /* TeamAPI.swift */; };
+		E04E5BBDB04010534F42DD0B /* ApplicationSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70AC9734635764E7A2EE7A86 /* ApplicationSettingsView.swift */; };
+		E0FD6E1C3614C05776A19433 /* fs.c in Sources */ = {isa = PBXBuildFile; fileRef = E08D4890A931BF4A8845C967 /* fs.c */; };
+		E3238C9409CFD8171D18B764 /* LocalAgentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CE631E81ED7BCA140055749 /* LocalAgentView.swift */; };
+		E4012ADC42B32BA9FEA36EA0 /* thread.c in Sources */ = {isa = PBXBuildFile; fileRef = 370940EEC44F330A21642AB6 /* thread.c */; };
+		E44751AC77D015920FE7F9A7 /* udp.c in Sources */ = {isa = PBXBuildFile; fileRef = 593E5765142ABBD24DE8BB4F /* udp.c */; };
+		E448A9B4A7924153BF19E3A4 /* clocks.c in Sources */ = {isa = PBXBuildFile; fileRef = BBB3A76B0F668DCB0620973A /* clocks.c */; };
+		E69A820508EBF8927EC8A9A8 /* WorkspaceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20CAE754BC320645796E578 /* WorkspaceEditor.swift */; };
+		E9A57E40A9B2D86710A3A84D /* WasmInputs in Resources */ = {isa = PBXBuildFile; fileRef = D5E92D06229E02F833CE8BF0 /* WasmInputs */; };
+		EA0841568B811553BA639D63 /* m3_api_wasi.c in Sources */ = {isa = PBXBuildFile; fileRef = 148C51394F6CCE699C37438C /* m3_api_wasi.c */; };
+		EDAFE0D5563D05882CFD9478 /* timer.c in Sources */ = {isa = PBXBuildFile; fileRef = BDE670E37ECFD2BE0C77A39E /* timer.c */; };
+		EE5AE15A709F1D498D3AEFE2 /* getnameinfo.c in Sources */ = {isa = PBXBuildFile; fileRef = 992A913B375B0B08E23CDBF2 /* getnameinfo.c */; };
+		EEECE13861C74401988C5441 /* WasmWebViewRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 9F5C74370FAF7F3284B8C4F6 /* WasmWebViewRuntime */; };
+		F1CA80A83BDD0C2DBA28659E /* proctitle.c in Sources */ = {isa = PBXBuildFile; fileRef = BDDB030706F8EDF8C90537C9 /* proctitle.c */; };
+		F5B243A92E5BB63BA1EB8722 /* m3_parse.c in Sources */ = {isa = PBXBuildFile; fileRef = 84EC531504705ED5F8DE37DE /* m3_parse.c */; };
+		F5D22C22A264C136F6F83561 /* sync_helpers.c in Sources */ = {isa = PBXBuildFile; fileRef = D26FA1CF46018F90833AC626 /* sync_helpers.c */; };
+		F60EDA81EEA3884584447EE2 /* pipe.c in Sources */ = {isa = PBXBuildFile; fileRef = 59F04DF4E8D2FFE77F8E6499 /* pipe.c */; };
+		F8438CA3B61F48AB76A4D5D9 /* uvwasi.c in Sources */ = {isa = PBXBuildFile; fileRef = 902E128ADB02250858D4DFCC /* uvwasi.c */; };
+		FFD4BF15A056CD20FF540826 /* WorkspaceInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2477E0F92385DE4EA84DFA12 /* WorkspaceInspector.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		19823F06A67EB6C35274CFB3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E9A3C7702EA68CAE204827A0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C7532E65F338384D33640F9E;
+			remoteInfo = CodexPrototype;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		091801BC19EE6358A4B0619C /* CoreBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CoreBridge.h; sourceTree = "<group>"; };
+		0925378FB9E43A1883185239 /* RemoteAgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAgentView.swift; sourceTree = "<group>"; };
+		0E3B4F30D869BD56BFC7176A /* CodexPrototype.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CodexPrototype.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0E954C30B609324EE90F2B62 /* PluginSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginSettingsView.swift; sourceTree = "<group>"; };
+		141922430C982F52E3B469D2 /* LocalCodexAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCodexAuth.swift; sourceTree = "<group>"; };
+		148C51394F6CCE699C37438C /* m3_api_wasi.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_api_wasi.c; sourceTree = "<group>"; };
+		18D9DA3C20D3E3207BB6196D /* TeamStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamStorage.swift; sourceTree = "<group>"; };
+		1D0E72D2CA04EDAA7970658D /* threadpool.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = threadpool.c; sourceTree = "<group>"; };
+		1DC4FE692E6B5A1791313047 /* tty.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tty.c; sourceTree = "<group>"; };
+		1E5C0D6A117C38777E66E017 /* async.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = async.c; sourceTree = "<group>"; };
+		1FF0A93265FE9AEC83841BBE /* m3_exec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_exec.c; sourceTree = "<group>"; };
+		2477E0F92385DE4EA84DFA12 /* WorkspaceInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceInspector.swift; sourceTree = "<group>"; };
+		2CE631E81ED7BCA140055749 /* LocalAgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAgentView.swift; sourceTree = "<group>"; };
+		2EC98898B2F4C503D8CB8075 /* fs-poll.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "fs-poll.c"; sourceTree = "<group>"; };
+		3095359021FE89050F28C965 /* bsd-ifaddrs.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "bsd-ifaddrs.c"; sourceTree = "<group>"; };
+		314EA96DB433E454787C517D /* path_resolver.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = path_resolver.c; sourceTree = "<group>"; };
+		31804D0FF6D0019B78354581 /* WasmWebViewRuntime */ = {isa = PBXFileReference; lastKnownFileType = folder; name = WasmWebViewRuntime; path = Vendor/WasmWebViewRuntime; sourceTree = SOURCE_ROOT; };
+		3295DDE5318B95296A05D99A /* RemoteAgentModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAgentModel.swift; sourceTree = "<group>"; };
+		3408ABA103816849BF990F31 /* m3_env.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_env.c; sourceTree = "<group>"; };
+		35C766FBBE6FCB477077B0C1 /* LocalExecution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalExecution.swift; sourceTree = "<group>"; };
+		362C54478554EE5D2A50FDC0 /* fd_table.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = fd_table.c; sourceTree = "<group>"; };
+		370940EEC44F330A21642AB6 /* thread.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = thread.c; sourceTree = "<group>"; };
+		376F242FB9685DE159E647AA /* darwin.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = darwin.c; sourceTree = "<group>"; };
+		40EE9BB378387BD962007C95 /* random.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = random.c; sourceTree = "<group>"; };
+		4123F177D9AC5309E6C7E5D2 /* tcp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tcp.c; sourceTree = "<group>"; };
+		42EBF9FE7E5788CC219B1785 /* m3_api_tracer.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_api_tracer.c; sourceTree = "<group>"; };
+		44D93EA38C0347823D49D0C8 /* poll.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = poll.c; sourceTree = "<group>"; };
+		4AF21AA0B1C02AFC1ABDFCC1 /* uv-data-getter-setters.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "uv-data-getter-setters.c"; sourceTree = "<group>"; };
+		4D6750CCBA018E6A9D665DD6 /* AcceptanceSuite.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AcceptanceSuite.cpp; sourceTree = "<group>"; };
+		4EDEB2AF7A9D346E765CCF0C /* m3_info.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_info.c; sourceTree = "<group>"; };
+		55BFC4B8DFE1AECE498B04A8 /* loop.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = loop.c; sourceTree = "<group>"; };
+		593E5765142ABBD24DE8BB4F /* udp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = udp.c; sourceTree = "<group>"; };
+		59F04DF4E8D2FFE77F8E6499 /* pipe.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = pipe.c; sourceTree = "<group>"; };
+		5B425D3E5684E6EBDF269A78 /* LocalToolchain */ = {isa = PBXFileReference; lastKnownFileType = folder; path = LocalToolchain; sourceTree = SOURCE_ROOT; };
+		5F8B91FF81FC41E9280B94B7 /* CoreBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = CoreBridge.mm; sourceTree = "<group>"; };
+		61B13EE43C312FADFC60707C /* thread-common.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "thread-common.c"; sourceTree = "<group>"; };
+		61E0D2C462CF4256347CAF18 /* fsevents.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = fsevents.c; sourceTree = "<group>"; };
+		62D922B6E7BD55D203569E0C /* CodexLocalAgentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexLocalAgentUITests.swift; sourceTree = "<group>"; };
+		6670355F7D0E52048853E755 /* stream.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = stream.c; sourceTree = "<group>"; };
+		66CB70160FA5FC5392CE399E /* loop-watcher.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "loop-watcher.c"; sourceTree = "<group>"; };
+		70AC9734635764E7A2EE7A86 /* ApplicationSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationSettingsView.swift; sourceTree = "<group>"; };
+		720063BFEF10F0B767DA3654 /* AcceptanceSuite.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = AcceptanceSuite.hpp; sourceTree = "<group>"; };
+		739B301EC1216B0B236758FD /* m3_api_meta_wasi.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_api_meta_wasi.c; sourceTree = "<group>"; };
+		7751C5CAC0D7B826A5D93203 /* strscpy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = strscpy.c; sourceTree = "<group>"; };
+		7856D6A745057911151C2417 /* version.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = version.c; sourceTree = "<group>"; };
+		7C05937258D1B48156A788AB /* CodexPrototypeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexPrototypeUITests.swift; sourceTree = "<group>"; };
+		83D36A49079638A12F93BF7D /* TeamAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamAPI.swift; sourceTree = "<group>"; };
+		84585715E1A54FA44F270EBB /* random-devurandom.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "random-devurandom.c"; sourceTree = "<group>"; };
+		84EC531504705ED5F8DE37DE /* m3_parse.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_parse.c; sourceTree = "<group>"; };
+		87F742E9EA3C319E6400FF26 /* m3_bind.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_bind.c; sourceTree = "<group>"; };
+		881CF711D8BEF79DC5D1DA8A /* LocalModelClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelClient.swift; sourceTree = "<group>"; };
+		8EAAD80800FA47A00898BA6B /* core.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = core.c; sourceTree = "<group>"; };
+		902E128ADB02250858D4DFCC /* uvwasi.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = uvwasi.c; sourceTree = "<group>"; };
+		90E5F39614700E03D19AE8C4 /* CodexPrototypeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexPrototypeApp.swift; sourceTree = "<group>"; };
+		9653B69716D1C70F9422560E /* m3_api_libc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_api_libc.c; sourceTree = "<group>"; };
+		992A913B375B0B08E23CDBF2 /* getnameinfo.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = getnameinfo.c; sourceTree = "<group>"; };
+		9B7D00EFBB8EDE851BDC62C6 /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fonts; sourceTree = SOURCE_ROOT; };
+		9C66E456B36C2A93519D5E3E /* getaddrinfo.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = getaddrinfo.c; sourceTree = "<group>"; };
+		A3D9FB7D07AE361B2B42EFF8 /* NumberedSourceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NumberedSourceEditor.swift; sourceTree = "<group>"; };
+		A954CA7E9EDF95438961E087 /* m3_api_uvwasi.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_api_uvwasi.c; sourceTree = "<group>"; };
+		A9E88505ECA8E64218300E5B /* m3_core.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_core.c; sourceTree = "<group>"; };
+		AA25253434874ECE243D5AD5 /* m3_function.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_function.c; sourceTree = "<group>"; };
+		AABE8FFD037BC87B380D13C8 /* uv-common.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "uv-common.c"; sourceTree = "<group>"; };
+		AADFE8EDC95F218B8DA9E556 /* CodexRemoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexRemoteUITests.swift; sourceTree = "<group>"; };
+		ACD9A57D0DC3F688DFD6B80F /* dl.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = dl.c; sourceTree = "<group>"; };
+		ADC466DE252511A89C272C3E /* PluginWorkshop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginWorkshop.swift; sourceTree = "<group>"; };
+		B20CAE754BC320645796E578 /* WorkspaceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceEditor.swift; sourceTree = "<group>"; };
+		B2A41B2EF205F1FD82967869 /* uv_mapping.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = uv_mapping.c; sourceTree = "<group>"; };
+		B68D289038AA5EFAD2C32A69 /* m3_code.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_code.c; sourceTree = "<group>"; };
+		B9F309DA2463275F94C04221 /* LocalModelSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelSettings.swift; sourceTree = "<group>"; };
+		BB59CABD961A881A03D262CF /* core_api.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = core_api.cpp; sourceTree = "<group>"; };
+		BBB3A76B0F668DCB0620973A /* clocks.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = clocks.c; sourceTree = "<group>"; };
+		BC22E59D947EB73B7229ADE2 /* poll_oneoff.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = poll_oneoff.c; sourceTree = "<group>"; };
+		BDDB030706F8EDF8C90537C9 /* proctitle.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = proctitle.c; sourceTree = "<group>"; };
+		BDE670E37ECFD2BE0C77A39E /* timer.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = timer.c; sourceTree = "<group>"; };
+		BED290CF8AD233BD4AD6DC51 /* ProjectSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectSettingsView.swift; sourceTree = "<group>"; };
+		C1F16FED23852BA74382E2B6 /* WorkspaceModelPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModelPicker.swift; sourceTree = "<group>"; };
+		C411D97CF05CED11CEFA2C38 /* random-getentropy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "random-getentropy.c"; sourceTree = "<group>"; };
+		CB2C496AAC33274CC87D831F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		CFBA4223C8A6246F72746290 /* signal.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = signal.c; sourceTree = "<group>"; };
+		D26A1811877B07FBF47CEBAC /* kqueue.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = kqueue.c; sourceTree = "<group>"; };
+		D26FA1CF46018F90833AC626 /* sync_helpers.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sync_helpers.c; sourceTree = "<group>"; };
+		D38E4777FE0472F405B9EFA9 /* m3_validate.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_validate.c; sourceTree = "<group>"; };
+		D5E92D06229E02F833CE8BF0 /* WasmInputs */ = {isa = PBXFileReference; lastKnownFileType = folder; path = WasmInputs; sourceTree = SOURCE_ROOT; };
+		DBF90B3226EEC0EDCBF481AE /* wasi_serdes.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = wasi_serdes.c; sourceTree = "<group>"; };
+		DE6D1108BAD86CB9A4AFE518 /* PluginSourceZIP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginSourceZIP.swift; sourceTree = "<group>"; };
+		E08D4890A931BF4A8845C967 /* fs.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = fs.c; sourceTree = "<group>"; };
+		E1C63CF5862057996DD8C57F /* strtok.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = strtok.c; sourceTree = "<group>"; };
+		E2B4CD57D82D691A4B1EE0A5 /* m3_module.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_module.c; sourceTree = "<group>"; };
+		E304882639B44B4C821032CE /* wasi_rights.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = wasi_rights.c; sourceTree = "<group>"; };
+		E7500E9B1101CC2BF4CB338E /* process.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = process.c; sourceTree = "<group>"; };
+		EC12CE533AE7F6E6BF40162F /* CodexPrototypeUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CodexPrototypeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F195E605CAC84EB03031BDD3 /* idna.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = idna.c; sourceTree = "<group>"; };
+		F3BA7ECC61A9863CBA3A3A13 /* darwin-proctitle.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "darwin-proctitle.c"; sourceTree = "<group>"; };
+		F8C3ECEE7B9D1A43EF437418 /* WorkspaceDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceDesign.swift; sourceTree = "<group>"; };
+		F910430201D5C6BA55C56345 /* m3_compile.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = m3_compile.c; sourceTree = "<group>"; };
+		F9A92484CB6672071A783ED8 /* inet.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = inet.c; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		3843144E79DA59278C62F637 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EEECE13861C74401988C5441 /* WasmWebViewRuntime in Frameworks */,
+				61CBAAB2931BCBE4103AD43E /* WasmRuntimeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		06BB7AA7D794F0AECCB0FBCF /* src */ = {
+			isa = PBXGroup;
+			children = (
+				2EC98898B2F4C503D8CB8075 /* fs-poll.c */,
+				F195E605CAC84EB03031BDD3 /* idna.c */,
+				F9A92484CB6672071A783ED8 /* inet.c */,
+				40EE9BB378387BD962007C95 /* random.c */,
+				7751C5CAC0D7B826A5D93203 /* strscpy.c */,
+				E1C63CF5862057996DD8C57F /* strtok.c */,
+				61B13EE43C312FADFC60707C /* thread-common.c */,
+				1D0E72D2CA04EDAA7970658D /* threadpool.c */,
+				BDE670E37ECFD2BE0C77A39E /* timer.c */,
+				AABE8FFD037BC87B380D13C8 /* uv-common.c */,
+				4AF21AA0B1C02AFC1ABDFCC1 /* uv-data-getter-setters.c */,
+				7856D6A745057911151C2417 /* version.c */,
+			);
+			name = src;
+			path = Vendor/libuv/src;
+			sourceTree = "<group>";
+		};
+		29CAA9F0B70D7A65B582169D /* Local */ = {
+			isa = PBXGroup;
+			children = (
+				2CE631E81ED7BCA140055749 /* LocalAgentView.swift */,
+				141922430C982F52E3B469D2 /* LocalCodexAuth.swift */,
+				35C766FBBE6FCB477077B0C1 /* LocalExecution.swift */,
+				881CF711D8BEF79DC5D1DA8A /* LocalModelClient.swift */,
+				B9F309DA2463275F94C04221 /* LocalModelSettings.swift */,
+				0E954C30B609324EE90F2B62 /* PluginSettingsView.swift */,
+				DE6D1108BAD86CB9A4AFE518 /* PluginSourceZIP.swift */,
+			);
+			path = Local;
+			sourceTree = "<group>";
+		};
+		387DCCD3F654777720C312EF = {
+			isa = PBXGroup;
+			children = (
+				9B7D00EFBB8EDE851BDC62C6 /* Fonts */,
+				5B425D3E5684E6EBDF269A78 /* LocalToolchain */,
+				D5E92D06229E02F833CE8BF0 /* WasmInputs */,
+				D83943AFED3BCF5501E63922 /* App */,
+				E452720C910574B200509C9E /* core */,
+				D99EF589C383ED91D10F9E70 /* Packages */,
+				A781FB6992CA8C68481AFE4F /* source */,
+				06BB7AA7D794F0AECCB0FBCF /* src */,
+				55DF9226F39BCB58884D6F05 /* src */,
+				F26D0DF5466913AF0FACFDFB /* UITests */,
+				3FF8A702DC6C1648F2A06B0B /* unix */,
+				9C7C2F63C606BD7158EDE889 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3FF8A702DC6C1648F2A06B0B /* unix */ = {
+			isa = PBXGroup;
+			children = (
+				1E5C0D6A117C38777E66E017 /* async.c */,
+				3095359021FE89050F28C965 /* bsd-ifaddrs.c */,
+				8EAAD80800FA47A00898BA6B /* core.c */,
+				F3BA7ECC61A9863CBA3A3A13 /* darwin-proctitle.c */,
+				376F242FB9685DE159E647AA /* darwin.c */,
+				ACD9A57D0DC3F688DFD6B80F /* dl.c */,
+				E08D4890A931BF4A8845C967 /* fs.c */,
+				61E0D2C462CF4256347CAF18 /* fsevents.c */,
+				9C66E456B36C2A93519D5E3E /* getaddrinfo.c */,
+				992A913B375B0B08E23CDBF2 /* getnameinfo.c */,
+				D26A1811877B07FBF47CEBAC /* kqueue.c */,
+				66CB70160FA5FC5392CE399E /* loop-watcher.c */,
+				55BFC4B8DFE1AECE498B04A8 /* loop.c */,
+				59F04DF4E8D2FFE77F8E6499 /* pipe.c */,
+				44D93EA38C0347823D49D0C8 /* poll.c */,
+				E7500E9B1101CC2BF4CB338E /* process.c */,
+				BDDB030706F8EDF8C90537C9 /* proctitle.c */,
+				84585715E1A54FA44F270EBB /* random-devurandom.c */,
+				C411D97CF05CED11CEFA2C38 /* random-getentropy.c */,
+				CFBA4223C8A6246F72746290 /* signal.c */,
+				6670355F7D0E52048853E755 /* stream.c */,
+				4123F177D9AC5309E6C7E5D2 /* tcp.c */,
+				370940EEC44F330A21642AB6 /* thread.c */,
+				1DC4FE692E6B5A1791313047 /* tty.c */,
+				593E5765142ABBD24DE8BB4F /* udp.c */,
+			);
+			name = unix;
+			path = Vendor/libuv/src/unix;
+			sourceTree = "<group>";
+		};
+		55DF9226F39BCB58884D6F05 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				BBB3A76B0F668DCB0620973A /* clocks.c */,
+				362C54478554EE5D2A50FDC0 /* fd_table.c */,
+				314EA96DB433E454787C517D /* path_resolver.c */,
+				BC22E59D947EB73B7229ADE2 /* poll_oneoff.c */,
+				D26FA1CF46018F90833AC626 /* sync_helpers.c */,
+				B2A41B2EF205F1FD82967869 /* uv_mapping.c */,
+				902E128ADB02250858D4DFCC /* uvwasi.c */,
+				E304882639B44B4C821032CE /* wasi_rights.c */,
+				DBF90B3226EEC0EDCBF481AE /* wasi_serdes.c */,
+			);
+			name = src;
+			path = Vendor/uvwasi/src;
+			sourceTree = "<group>";
+		};
+		9C7C2F63C606BD7158EDE889 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0E3B4F30D869BD56BFC7176A /* CodexPrototype.app */,
+				EC12CE533AE7F6E6BF40162F /* CodexPrototypeUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A781FB6992CA8C68481AFE4F /* source */ = {
+			isa = PBXGroup;
+			children = (
+				9653B69716D1C70F9422560E /* m3_api_libc.c */,
+				739B301EC1216B0B236758FD /* m3_api_meta_wasi.c */,
+				42EBF9FE7E5788CC219B1785 /* m3_api_tracer.c */,
+				A954CA7E9EDF95438961E087 /* m3_api_uvwasi.c */,
+				148C51394F6CCE699C37438C /* m3_api_wasi.c */,
+				87F742E9EA3C319E6400FF26 /* m3_bind.c */,
+				B68D289038AA5EFAD2C32A69 /* m3_code.c */,
+				F910430201D5C6BA55C56345 /* m3_compile.c */,
+				A9E88505ECA8E64218300E5B /* m3_core.c */,
+				3408ABA103816849BF990F31 /* m3_env.c */,
+				1FF0A93265FE9AEC83841BBE /* m3_exec.c */,
+				AA25253434874ECE243D5AD5 /* m3_function.c */,
+				4EDEB2AF7A9D346E765CCF0C /* m3_info.c */,
+				E2B4CD57D82D691A4B1EE0A5 /* m3_module.c */,
+				84EC531504705ED5F8DE37DE /* m3_parse.c */,
+				D38E4777FE0472F405B9EFA9 /* m3_validate.c */,
+			);
+			name = source;
+			path = "Baseline/runtime/wasm3-src/source";
+			sourceTree = "<group>";
+		};
+		D83943AFED3BCF5501E63922 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				4D6750CCBA018E6A9D665DD6 /* AcceptanceSuite.cpp */,
+				720063BFEF10F0B767DA3654 /* AcceptanceSuite.hpp */,
+				CB2C496AAC33274CC87D831F /* Assets.xcassets */,
+				90E5F39614700E03D19AE8C4 /* CodexPrototypeApp.swift */,
+				091801BC19EE6358A4B0619C /* CoreBridge.h */,
+				5F8B91FF81FC41E9280B94B7 /* CoreBridge.mm */,
+				ADC466DE252511A89C272C3E /* PluginWorkshop.swift */,
+				29CAA9F0B70D7A65B582169D /* Local */,
+				D8628681C036CFB7C8F99DE5 /* Remote */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		D8628681C036CFB7C8F99DE5 /* Remote */ = {
+			isa = PBXGroup;
+			children = (
+				70AC9734635764E7A2EE7A86 /* ApplicationSettingsView.swift */,
+				A3D9FB7D07AE361B2B42EFF8 /* NumberedSourceEditor.swift */,
+				BED290CF8AD233BD4AD6DC51 /* ProjectSettingsView.swift */,
+				3295DDE5318B95296A05D99A /* RemoteAgentModel.swift */,
+				0925378FB9E43A1883185239 /* RemoteAgentView.swift */,
+				83D36A49079638A12F93BF7D /* TeamAPI.swift */,
+				18D9DA3C20D3E3207BB6196D /* TeamStorage.swift */,
+				F8C3ECEE7B9D1A43EF437418 /* WorkspaceDesign.swift */,
+				B20CAE754BC320645796E578 /* WorkspaceEditor.swift */,
+				2477E0F92385DE4EA84DFA12 /* WorkspaceInspector.swift */,
+				C1F16FED23852BA74382E2B6 /* WorkspaceModelPicker.swift */,
+			);
+			path = Remote;
+			sourceTree = "<group>";
+		};
+		D99EF589C383ED91D10F9E70 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				31804D0FF6D0019B78354581 /* WasmWebViewRuntime */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		E452720C910574B200509C9E /* core */ = {
+			isa = PBXGroup;
+			children = (
+				BB59CABD961A881A03D262CF /* core_api.cpp */,
+			);
+			name = core;
+			path = Baseline/core;
+			sourceTree = "<group>";
+		};
+		F26D0DF5466913AF0FACFDFB /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				62D922B6E7BD55D203569E0C /* CodexLocalAgentUITests.swift */,
+				7C05937258D1B48156A788AB /* CodexPrototypeUITests.swift */,
+				AADFE8EDC95F218B8DA9E556 /* CodexRemoteUITests.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C15D2574413A3E2712314317 /* CodexPrototypeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C579FD8E3E30379D1AA8C974 /* Build configuration list for PBXNativeTarget "CodexPrototypeUITests" */;
+			buildPhases = (
+				9385724820B9C59E3C35788E /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B9E4CD95F96C93F7A2E2B1B6 /* PBXTargetDependency */,
+			);
+			name = CodexPrototypeUITests;
+			packageProductDependencies = (
+			);
+			productName = CodexPrototypeUITests;
+			productReference = EC12CE533AE7F6E6BF40162F /* CodexPrototypeUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		C7532E65F338384D33640F9E /* CodexPrototype */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FAF6FCEAC9252AE146007A7A /* Build configuration list for PBXNativeTarget "CodexPrototype" */;
+			buildPhases = (
+				A4D3DB2D6D99559D82F661D6 /* Sources */,
+				4E0090A9A6974A2811BFF170 /* Resources */,
+				3843144E79DA59278C62F637 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CodexPrototype;
+			packageProductDependencies = (
+				9F5C74370FAF7F3284B8C4F6 /* WasmWebViewRuntime */,
+				5B9BAB589555E68C26FC1732 /* WasmRuntimeCore */,
+			);
+			productName = CodexPrototype;
+			productReference = 0E3B4F30D869BD56BFC7176A /* CodexPrototype.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E9A3C7702EA68CAE204827A0 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					C15D2574413A3E2712314317 = {
+						TestTargetID = C7532E65F338384D33640F9E;
+					};
+					C7532E65F338384D33640F9E = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = E1B5E2D1F34E59BAAD2D0876 /* Build configuration list for PBXProject "CodexPrototype" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 387DCCD3F654777720C312EF;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				F955BBF55E81F1E763174C3F /* XCLocalSwiftPackageReference "Vendor/WasmWebViewRuntime" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 9C7C2F63C606BD7158EDE889 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C7532E65F338384D33640F9E /* CodexPrototype */,
+				C15D2574413A3E2712314317 /* CodexPrototypeUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4E0090A9A6974A2811BFF170 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				341729539F5B36C48075A0D3 /* Assets.xcassets in Resources */,
+				04C28421366DFB4A1368DD86 /* Fonts in Resources */,
+				7A50AA11B354630A243A4C99 /* LocalToolchain in Resources */,
+				E9A57E40A9B2D86710A3A84D /* WasmInputs in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		9385724820B9C59E3C35788E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				57B034BE38389CD9A807B19D /* CodexLocalAgentUITests.swift in Sources */,
+				C6249F258C5198723671FC99 /* CodexPrototypeUITests.swift in Sources */,
+				89EC17B5B7D61AB69051D106 /* CodexRemoteUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A4D3DB2D6D99559D82F661D6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7CF50AD159C24FA726E9FAD3 /* AcceptanceSuite.cpp in Sources */,
+				E04E5BBDB04010534F42DD0B /* ApplicationSettingsView.swift in Sources */,
+				A71E8139E0EEB80788FD998B /* CodexPrototypeApp.swift in Sources */,
+				A74BAF6CF8009DA5215A2880 /* CoreBridge.mm in Sources */,
+				E3238C9409CFD8171D18B764 /* LocalAgentView.swift in Sources */,
+				657B0BDE9FA267512F294388 /* LocalCodexAuth.swift in Sources */,
+				D666CC0F5CE87D96BB67E8F1 /* LocalExecution.swift in Sources */,
+				79572353AC6AED0169F76190 /* LocalModelClient.swift in Sources */,
+				15AC452E82305E10D1E62DAA /* LocalModelSettings.swift in Sources */,
+				DCA1C51E3B127C30FDB2E4C0 /* NumberedSourceEditor.swift in Sources */,
+				C0F6AC426291F4BB6223CF0C /* PluginSettingsView.swift in Sources */,
+				5E002756CD83D598166BBEC8 /* PluginSourceZIP.swift in Sources */,
+				D3F816F227F0BFFA59F18134 /* PluginWorkshop.swift in Sources */,
+				36C3D01F585098C0E22D3540 /* ProjectSettingsView.swift in Sources */,
+				46E252C577B5A5EE400CEC23 /* RemoteAgentModel.swift in Sources */,
+				59C6CE740D0086276E3AB2EB /* RemoteAgentView.swift in Sources */,
+				DE4C7BA764AF379804623BF7 /* TeamAPI.swift in Sources */,
+				765174EB891C6B413CA6036A /* TeamStorage.swift in Sources */,
+				6D4B6E4FA7C14C7C1776490A /* WorkspaceDesign.swift in Sources */,
+				E69A820508EBF8927EC8A9A8 /* WorkspaceEditor.swift in Sources */,
+				FFD4BF15A056CD20FF540826 /* WorkspaceInspector.swift in Sources */,
+				4D2785BE83A4304135E23BDF /* WorkspaceModelPicker.swift in Sources */,
+				4AAD21531B5A6A74E2BA5D61 /* async.c in Sources */,
+				511EE364B097297BEC86D38B /* bsd-ifaddrs.c in Sources */,
+				E448A9B4A7924153BF19E3A4 /* clocks.c in Sources */,
+				480DCF5EFC9C7D02EA69341D /* core.c in Sources */,
+				4058F81530071038753C155E /* core_api.cpp in Sources */,
+				056FBB71DA3E31474E683F52 /* darwin-proctitle.c in Sources */,
+				3257038E08ABD2246DA468BA /* darwin.c in Sources */,
+				3565688DCAB1A2CE5BD1D521 /* dl.c in Sources */,
+				9EA4ED2BBD08E04E111EEEDF /* fd_table.c in Sources */,
+				B31CE1CCF764AC506D99AB1B /* fs-poll.c in Sources */,
+				E0FD6E1C3614C05776A19433 /* fs.c in Sources */,
+				C7D8B600CAF0E981611EDDA2 /* fsevents.c in Sources */,
+				A904321024D2A9325E4513B8 /* getaddrinfo.c in Sources */,
+				EE5AE15A709F1D498D3AEFE2 /* getnameinfo.c in Sources */,
+				60F64A742982AC50A302423F /* idna.c in Sources */,
+				90A6D62471EC5020BC81BF82 /* inet.c in Sources */,
+				0E56DDC8D50E758A12858BA6 /* kqueue.c in Sources */,
+				5A30E6756C56A7D201CE73A8 /* loop-watcher.c in Sources */,
+				AF81551BD06A99F8D1978D94 /* loop.c in Sources */,
+				ACE824F194C02B765B66126F /* m3_api_libc.c in Sources */,
+				8E77964F913CA79231531BD3 /* m3_api_meta_wasi.c in Sources */,
+				C82C216C9D83D2F3F3279A9C /* m3_api_tracer.c in Sources */,
+				C4742989A5AFD6DC6900A5C5 /* m3_api_uvwasi.c in Sources */,
+				EA0841568B811553BA639D63 /* m3_api_wasi.c in Sources */,
+				05459D7C6B3383C78128537E /* m3_bind.c in Sources */,
+				101612F9FA62B83D197084FB /* m3_code.c in Sources */,
+				D5DD9AEA07FB71D758E49ACE /* m3_compile.c in Sources */,
+				DA27B67DFEDEB44676BBE7B2 /* m3_core.c in Sources */,
+				1DBEA58037367417F0D4A04F /* m3_env.c in Sources */,
+				D4E43A67DE65867B43A07BDB /* m3_exec.c in Sources */,
+				B893D2D18650CA148CC47847 /* m3_function.c in Sources */,
+				2D5FA3EC5F260D0540B5A7E3 /* m3_info.c in Sources */,
+				8F70005802EDB1D638F8F0C1 /* m3_module.c in Sources */,
+				F5B243A92E5BB63BA1EB8722 /* m3_parse.c in Sources */,
+				05FFEDF4CAD207751F9664D7 /* m3_validate.c in Sources */,
+				3A68A1E06FA84609D0658E71 /* path_resolver.c in Sources */,
+				F60EDA81EEA3884584447EE2 /* pipe.c in Sources */,
+				24D1F893B3D1CF9B4942A650 /* poll.c in Sources */,
+				1038A9434AC8AD9D6DF46014 /* poll_oneoff.c in Sources */,
+				83E178E5A70552457FA67E3B /* process.c in Sources */,
+				F1CA80A83BDD0C2DBA28659E /* proctitle.c in Sources */,
+				635785FA82DC934A96D18C56 /* random-devurandom.c in Sources */,
+				4D75D143B7A68CD0D1082B58 /* random-getentropy.c in Sources */,
+				DBB8AFB01546F2E7F9E4FF46 /* random.c in Sources */,
+				6419284904AEE454E4C07395 /* signal.c in Sources */,
+				D93B65A68F7E94BFBA5F7E90 /* stream.c in Sources */,
+				40E9FF71D3027EF3F5EE6621 /* strscpy.c in Sources */,
+				AD299111D7FB31FEB0C21E2F /* strtok.c in Sources */,
+				F5D22C22A264C136F6F83561 /* sync_helpers.c in Sources */,
+				1176FD419FD1B4B86E314018 /* tcp.c in Sources */,
+				A31B33E3110D29B1D6C12DE9 /* thread-common.c in Sources */,
+				E4012ADC42B32BA9FEA36EA0 /* thread.c in Sources */,
+				B69A42374B16320D0635912A /* threadpool.c in Sources */,
+				EDAFE0D5563D05882CFD9478 /* timer.c in Sources */,
+				BB783CCD296B21FA4602615E /* tty.c in Sources */,
+				E44751AC77D015920FE7F9A7 /* udp.c in Sources */,
+				6F047C6EE93B8681B6B41E4F /* uv-common.c in Sources */,
+				D56B437C86F23C102825A103 /* uv-data-getter-setters.c in Sources */,
+				418D504FD02897D3BFA3E0E5 /* uv_mapping.c in Sources */,
+				F8438CA3B61F48AB76A4D5D9 /* uvwasi.c in Sources */,
+				0D2342090285B5E66AEB980A /* version.c in Sources */,
+				14ECEF41DEE92D4A0B669F11 /* wasi_rights.c in Sources */,
+				B36ECA98BDFC1A716EBEF947 /* wasi_serdes.c in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B9E4CD95F96C93F7A2E2B1B6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C7532E65F338384D33640F9E /* CodexPrototype */;
+			targetProxy = 19823F06A67EB6C35274CFB3 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		57C2329BD88CC0F36C449D67 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GCC_OPTIMIZATION_LEVEL = 2;
+				GCC_PREPROCESSOR_DEFINITIONS = "$(inherited) d_m3HasUVWASI CODEX_CORE_TEST_HOOKS _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE _DARWIN_UNLIMITED_SELECT=1 _DARWIN_USE_64_BIT_INODE=1";
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/Baseline/core",
+					"$(SRCROOT)/Baseline/runtime/wasm3-src/source",
+					"$(SRCROOT)/Vendor/uvwasi/include",
+					"$(SRCROOT)/Vendor/libuv/include",
+					"$(SRCROOT)/Vendor/libuv/src",
+				);
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.codex.iosprototype;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = App/CoreBridge.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5C1ABAAD727ADC75712E09CB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.codex.iosprototype.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = CodexPrototype;
+			};
+			name = Release;
+		};
+		90F4740E32DB4F03CA643E8B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_C_LANGUAGE_STANDARD = gnu99;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		94290AF9D1D453734062D207 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GCC_OPTIMIZATION_LEVEL = 2;
+				GCC_PREPROCESSOR_DEFINITIONS = "$(inherited) d_m3HasUVWASI CODEX_CORE_TEST_HOOKS _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE _DARWIN_UNLIMITED_SELECT=1 _DARWIN_USE_64_BIT_INODE=1";
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/Baseline/core",
+					"$(SRCROOT)/Baseline/runtime/wasm3-src/source",
+					"$(SRCROOT)/Vendor/uvwasi/include",
+					"$(SRCROOT)/Vendor/libuv/include",
+					"$(SRCROOT)/Vendor/libuv/src",
+				);
+				INFOPLIST_FILE = Config/Info.Debug.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.codex.iosprototype;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OBJC_BRIDGING_HEADER = App/CoreBridge.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B310DE881B4CA9250AB725E2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_C_LANGUAGE_STANDARD = gnu99;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E9FB38B8DD960D12A1A791A4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.codex.iosprototype.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = CodexPrototype;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C579FD8E3E30379D1AA8C974 /* Build configuration list for PBXNativeTarget "CodexPrototypeUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E9FB38B8DD960D12A1A791A4 /* Debug */,
+				5C1ABAAD727ADC75712E09CB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E1B5E2D1F34E59BAAD2D0876 /* Build configuration list for PBXProject "CodexPrototype" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				90F4740E32DB4F03CA643E8B /* Debug */,
+				B310DE881B4CA9250AB725E2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FAF6FCEAC9252AE146007A7A /* Build configuration list for PBXNativeTarget "CodexPrototype" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				94290AF9D1D453734062D207 /* Debug */,
+				57C2329BD88CC0F36C449D67 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		F955BBF55E81F1E763174C3F /* XCLocalSwiftPackageReference "Vendor/WasmWebViewRuntime" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/WasmWebViewRuntime;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5B9BAB589555E68C26FC1732 /* WasmRuntimeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WasmRuntimeCore;
+		};
+		9F5C74370FAF7F3284B8C4F6 /* WasmWebViewRuntime */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WasmWebViewRuntime;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = E9A3C7702EA68CAE204827A0 /* Project object */;
+}

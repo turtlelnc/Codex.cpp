@@ -1,0 +1,105 @@
+{
+  "experiment": "wasm-clang-lab",
+  "date": "2026-11-27",
+  "toolchain": {
+    "name": "YoWASP LLVM/Clang/LLD wasm32-wasip1 multicall",
+    "file": "clang-wasm/llvm.wasm",
+    "bytes": 52048079,
+    "sha256": "13acf8710b1f7b0cbf8fba75a455a4b023dd5ab3099736631d38e414216d19f7",
+    "git_blob_sha1": "39dec7e8620d08d81070853fa14b48afbe4e569a",
+    "obtained_from": {
+      "repository": "https://github.com/wasm3/wasm3-self-compiling",
+      "commit": "a09f1996c5fdfca0d9d77e4270f747788fdd08ca",
+      "path": "wasm/llvm.wasm",
+      "url": "https://raw.githubusercontent.com/wasm3/wasm3-self-compiling/a09f1996c5fdfca0d9d77e4270f747788fdd08ca/wasm/llvm.wasm"
+    },
+    "upstream": {
+      "project": "YoWASP/clang",
+      "url": "https://codeberg.org/YoWASP/clang",
+      "llvm_fork": "https://github.com/YoWASP/llvm-project",
+      "llvm_commit": "44c7dadc811107e59e1e47c270230354c4fe7db6",
+      "clang_version": "19.0.0git",
+      "lld_version": "19.0.0",
+      "target": "wasm32-unknown-wasip1",
+      "build_config": "+assertions"
+    },
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "built_locally_from_source": false,
+    "notes": "Prebuilt binary; source build route documented but not executed on this 8 GB / 9.5 GB-free host."
+  },
+  "runtimes": {
+    "wasmtime": {
+      "version": "51.0.0",
+      "mode": "Cranelift JIT",
+      "host": "macOS 26.6 arm64",
+      "install": "brew install wasmtime"
+    },
+    "wasm3": {
+      "version": "0.9.0",
+      "mode": "interpreter",
+      "uvwasi": "0.0.23",
+      "install": "brew install wasm3",
+      "invocation": "wasm3 --stack-size 4194304 llvm.wasm ..."
+    },
+    "assertion_engine": {
+      "name": "Node.js",
+      "version": "22.23.5",
+      "module": "node:fs, WebAssembly"
+    }
+  },
+  "test_sources": {
+    "C": "sources/add.c",
+    "C++": "sources/twice.cpp",
+    "broken_C": "sources/add_broken.c"
+  },
+  "plugin_prototype": {
+    "plugin_id": "codex.cpp.plugin_status",
+    "abi_version": 1,
+    "entry": "plugin_status_run",
+    "required_capabilities": [
+      "core.read_selected_file"
+    ],
+    "manifest": "plugin/plugin_status.json",
+    "source": "plugin/plugin_status.cpp",
+    "test_command": "bash scripts/run-plugin-tests.sh",
+    "compiler_runtime": "wasm3 0.9.0 + deps/clang-wasm/llvm.wasm",
+    "host_wasm3": {
+      "version": "0.9.0",
+      "source": "https://github.com/wasm3/wasm3/archive/refs/tags/v0.9.0.tar.gz",
+      "tarball_sha256": "cab79ce74bcac25bbf80b5ebe14af9795b9bac30b05ee8f620a3bc8002f3b8e6",
+      "license": "MIT",
+      "vendored_path": "host/vendor/wasm3"
+    },
+    "native_host_compiler": "Apple clang 21.0.0 (test harness only; not used for plugin compilation)",
+    "fixtures": {
+      "five_bytes": "tests/fixtures/five.txt",
+      "empty": "tests/fixtures/empty.txt"
+    },
+    "known_blocker": "wasm3 0.9.0 upstream has no generic interrupt API; generic cancellation is provided by the self-maintained runtime patch in cancellation_runtime."
+  },
+  "cancellation_runtime": {
+    "base": "wasm3 0.9.0",
+    "base_license": "MIT",
+    "base_tarball": "https://github.com/wasm3/wasm3/archive/refs/tags/v0.9.0.tar.gz",
+    "base_tarball_sha256": "cab79ce74bcac25bbf80b5ebe14af9795b9bac30b05ee8f620a3bc8002f3b8e6",
+    "patched_source": "runtime/wasm3-src/source",
+    "self_maintained_patch": "runtime/patches/0001-wasm3-budget-cancel.patch",
+    "patch_sha256": "f6c3db2127bc53bfdec1583ea5d9a2d721937e2cb7d79b18a5dbb9be98545ca9",
+    "mechanism": "per-Wasm-instruction dispatch check; atomic cancel flag + instruction budget; no JIT",
+    "uvwasi": {
+      "version": "0.0.23",
+      "license": "MIT",
+      "source": "Homebrew /opt/homebrew/opt/uvwasi",
+      "role": "compiler WASI filesystem for llvm.wasm"
+    },
+    "libuv": {
+      "version": "1.53.0",
+      "license": "MIT",
+      "role": "uvwasi dependency"
+    },
+    "core_api": "core/core_api.h",
+    "core_example_tests": "core/core_tests.cpp",
+    "test_command": "bash scripts/run-core-tests.sh",
+    "known_limits": "host imports/module load/WASI init are not interruptible while blocked"
+  }
+}

@@ -1,0 +1,182 @@
+diff -ruN a/m3_env.c b/m3_env.c
+--- a/m3_env.c	2026-11-27 18:06:17
++++ b/m3_env.c	2026-11-27 18:06:17
+@@ -195,6 +195,13 @@
+         runtime->environment = i_environment;
+         runtime->userdata = i_userdata;
+ 
++        runtime->cancel_requested = 0;
++        runtime->budget_enabled = false;
++        runtime->instruction_budget = 0;
++        runtime->instructions_executed = 0;
++        runtime->abort_status = 0;
++        runtime->entered_interpreter = 0;
++
+         runtime->originStack = m3_Malloc ("Wasm Stack", i_stackSizeInBytes + 4*sizeof (m3slot_t)); // TODO: more precise stack checks
+ 
+         if (runtime->originStack)
+@@ -211,6 +218,55 @@
+ void *  m3_GetUserData  (IM3Runtime i_runtime)
+ {
+     return i_runtime ? i_runtime->userdata : NULL;
++}
++
++void  m3_ResetExecutionControl  (IM3Runtime i_runtime)
++{
++    if (not i_runtime) return;
++    __atomic_store_n (&i_runtime->cancel_requested, 0, __ATOMIC_RELEASE);
++    i_runtime->instructions_executed = 0;
++    i_runtime->abort_status = 0;
++    i_runtime->entered_interpreter = 0;
++}
++
++void  m3_SetInstructionBudget  (IM3Runtime i_runtime, uint64_t i_budget)
++{
++    if (not i_runtime) return;
++    i_runtime->instruction_budget = i_budget;
++    i_runtime->budget_enabled = (i_budget > 0);
++}
++
++void  m3_RequestCancel  (IM3Runtime i_runtime)
++{
++    if (not i_runtime) return;
++    // The request may come from a different thread. It only sets the flag;
++    // the execution thread observes it at the next instruction dispatch.
++    __atomic_store_n (&i_runtime->cancel_requested, 1, __ATOMIC_RELEASE);
++}
++
++uint32_t  m3_GetAbortStatus  (IM3Runtime i_runtime)
++{
++    return i_runtime ? i_runtime->abort_status : 0;
++}
++
++const char *  m3_GetAbortReason  (IM3Runtime i_runtime)
++{
++    if (not i_runtime) return NULL;
++    switch (i_runtime->abort_status) {
++        case 1: return m3Err_trapInstructionBudget;
++        case 2: return m3Err_trapCancelled;
++        default: return NULL;
++    }
++}
++
++uint64_t  m3_GetInstructionsExecuted  (IM3Runtime i_runtime)
++{
++    return i_runtime ? i_runtime->instructions_executed : 0;
++}
++
++uint32_t  m3_HasEnteredInterpreter  (IM3Runtime i_runtime)
++{
++    return i_runtime ? i_runtime->entered_interpreter : 0;
+ }
+ 
+ 
+diff -ruN a/m3_env.h b/m3_env.h
+--- a/m3_env.h	2026-11-27 18:06:17
++++ b/m3_env.h	2026-11-27 18:06:17
+@@ -260,9 +260,37 @@
+     M3BacktraceInfo         backtrace;
+ #endif
+ 
++    // Codex.cpp self-maintained cancellation patch. All execution-control
++    // fields are reset before a call; cancel_requested may be written by a
++    // different host thread through m3_RequestCancel().
++    volatile uint32_t       cancel_requested;
++    bool                    budget_enabled;
++    uint64_t                instruction_budget;
++    uint64_t                instructions_executed;
++    volatile uint32_t       abort_status;       // 0 none, 1 budget, 2 cancel
++    volatile uint32_t       entered_interpreter;
++
+ 	u32						newCodePageSequence;
+ }
+ M3Runtime;
++
++// Called at every Wasm instruction dispatch. Returns a trap when a host cancel
++// is pending or the instruction budget is exhausted; otherwise returns NULL.
++static inline M3Result m3_CheckRuntimeControl (IM3Runtime i_runtime)
++{
++    if (M3_UNLIKELY (__atomic_load_n (&i_runtime->cancel_requested, __ATOMIC_ACQUIRE))) {
++        i_runtime->abort_status = 2;
++        return m3Err_trapCancelled;
++    }
++    i_runtime->instructions_executed += 1;
++    i_runtime->entered_interpreter = 1;
++    if (M3_UNLIKELY (i_runtime->budget_enabled &&
++                    i_runtime->instructions_executed > i_runtime->instruction_budget)) {
++        i_runtime->abort_status = 1;
++        return m3Err_trapInstructionBudget;
++    }
++    return m3Err_none;
++}
+ 
+ // Establish the native C-stack limit for a top-level invocation. The outermost
+ // call records a low-water mark d_m3MaxNativeStack bytes into the stack; nested
+diff -ruN a/m3_exec.h b/m3_exec.h
+--- a/m3_exec.h	2026-11-27 18:06:17
++++ b/m3_exec.h	2026-11-27 18:06:17
+@@ -44,7 +44,23 @@
+ # define slot(TYPE)                 * (TYPE *) (_sp + immediate (i32))
+ # define slot_ptr(TYPE)             (TYPE *) (_sp + immediate (i32))
+ 
++// Codex.cpp cancellation patch: replace the dispatch macros with checked
++// versions. m3_CheckRuntimeControl() only reads an atomic cancel flag and a
++// per-runtime counter, then dispatches as before.
++# undef nextOpDirect
++# undef jumpOpDirect
++# define nextOpDirect()             do { \
++                                        const void * _m3_control = _mem ? m3_CheckRuntimeControl (m3MemRuntime (_mem)) : m3Err_none; \
++                                        if (M3_UNLIKELY (_m3_control)) return _m3_control; \
++                                        M3_MUSTTAIL return nextOpImpl (); \
++                                    } while (0)
++# define jumpOpDirect(PC)           do { \
++                                        const void * _m3_control = _mem ? m3_CheckRuntimeControl (m3MemRuntime (_mem)) : m3Err_none; \
++                                        if (M3_UNLIKELY (_m3_control)) return _m3_control; \
++                                        M3_MUSTTAIL return jumpOpImpl ((pc_t)(PC)); \
++                                    } while (0)
+ 
++
+ # if d_m3EnableOpProfiling
+                                     d_m3RetSig  profileOp   (d_m3OpSig, cstr_t i_operationName);
+ #   define nextOp()                 M3_MUSTTAIL return profileOp (d_m3OpAllArgs, __FUNCTION__)
+@@ -1287,6 +1303,9 @@
+ 
+     do
+     {
++        const void * _m3_loop_control =
++            _mem ? m3_CheckRuntimeControl (m3MemRuntime (_mem)) : m3Err_none;
++        if (M3_UNLIKELY (_m3_loop_control)) forwardTrap (_m3_loop_control);
+ #if d_m3EnableStrace >= 3
+         d_m3TracePrint("iter {");
+         trace_rt->callDepth++;
+diff -ruN a/wasm3.h b/wasm3.h
+--- a/wasm3.h	2026-11-27 18:06:17
++++ b/wasm3.h	2026-11-27 18:06:17
+@@ -226,6 +226,9 @@
+ d_m3ErrorConst  (trapAbort,                     "[trap] program called abort")
+ d_m3ErrorConst  (trapUnreachable,               "[trap] unreachable executed")
+ d_m3ErrorConst  (trapStackOverflow,             "[trap] stack overflow")
++// Codex.cpp self-maintained cancellation patch:
++d_m3ErrorConst  (trapInstructionBudget,         "[trap] instruction budget exceeded")
++d_m3ErrorConst  (trapCancelled,                 "[trap] execution cancelled")
+ 
+ 
+ //-------------------------------------------------------------------------------------------------------------------------------
+@@ -263,6 +266,17 @@
+     uint32_t            m3_GetMemorySize            (IM3Runtime             i_runtime);
+ 
+     void *              m3_GetUserData              (IM3Runtime             i_runtime);
++
++    // Codex.cpp cancellation/budget patch. The execution thread owns the
++    // runtime; a different thread may only call m3_RequestCancel().
++    void                m3_ResetExecutionControl    (IM3Runtime             i_runtime);
++    void                m3_SetInstructionBudget    (IM3Runtime             i_runtime,
++                                                     uint64_t               i_budget);
++    void                m3_RequestCancel            (IM3Runtime             i_runtime);
++    uint32_t            m3_GetAbortStatus           (IM3Runtime             i_runtime);
++    const char *        m3_GetAbortReason           (IM3Runtime             i_runtime);
++    uint64_t            m3_GetInstructionsExecuted  (IM3Runtime             i_runtime);
++    uint32_t            m3_HasEnteredInterpreter    (IM3Runtime             i_runtime);
+ 
+ 
+ //-------------------------------------------------------------------------------------------------------------------------------
