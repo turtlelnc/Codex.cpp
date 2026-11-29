@@ -72,6 +72,8 @@ final class LocalExecution {
     let host = WasmWebViewHost()
     private var executable: Data?
 
+    func clearProgram() { executable = nil }
+
     private func temporaryFolder() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

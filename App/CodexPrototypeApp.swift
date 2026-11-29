@@ -161,7 +161,29 @@ struct CodexPrototypeApp: App {
 
     @ViewBuilder private var launchView: some View {
         #if DEBUG
-        if let folder = localFixtureFolder {
+        if ProcessInfo.processInfo.arguments.contains("--test-chat-math") {
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        ChatMessage(text: "显示数学公式", user: true, viewport: viewport.size.width)
+                        ConversationToolRow(id: "layout-tool", title: "run_program", summary: "Exit 0", details: "Math output")
+                        ChatMessage(text: #"""
+                        ## Math layout
+
+                        This longer paragraph includes inline math $E = mc^2$ and uses the available conversation width for its text.
+
+                        $$
+                        \int_0^1 x^2\,dx = \frac{1}{3}
+                        $$
+
+                        \(a^2+b^2=c^2\)
+
+                        \[ \sqrt{2} \]
+                        """#, user: false, viewport: viewport.size.width)
+                    }.padding(24)
+                }
+            }.background(WorkspaceDesign.paper)
+        } else if let folder = localFixtureFolder {
             let suite = UserDefaults(suiteName: "codex.local-test." + folder.lastPathComponent) ?? .standard
             LocalAgentView(folder: folder)
                 .defaultAppStorage(suite)

@@ -22,6 +22,9 @@ targets:
         product: WasmRuntimeCore
     sources:
       - path: App
+      - path: ChatMathAssets
+        type: folder
+        buildPhase: resources
       - path: LocalToolchain
         type: folder
         buildPhase: resources

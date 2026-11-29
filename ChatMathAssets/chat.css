@@ -1,0 +1,29 @@
+html, body { margin: 0; padding: 0; background: transparent; }
+body { font: 16px/1.45 -apple-system, sans-serif; color: #24231e; overflow-wrap: anywhere; }
+#message { display: flow-root; }
+#message.user { text-align: right; }
+#message.user .md {
+  display: inline-block;
+  text-align: right;
+  max-width: 100%;
+  padding: 14px;
+  box-sizing: border-box;
+  border-radius: 14px;
+  background: #ede9df;
+}
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol { margin: .6em 0; }
+.md h1, .md h2, .md h3 { line-height: 1.2; }
+.md h1 { font-size: 1.5em; }
+.md h2 { font-size: 1.25em; }
+.md h3 { font-size: 1.125em; }
+.md blockquote { margin: .5em 0; border-left: 2px solid #dcd8cd; padding-left: .7em; color: #6f6c62; }
+.md pre, .md-table-scroll { max-width: 100%; overflow-x: auto; }
+.md pre { padding: .6em; border-radius: 8px; background: #fffefa; }
+.md code { font: .9em ui-monospace, monospace; }
+.md a { color: #a84e36; }
+.md-math { max-width: 100%; }
+.md-math-block { display: block; overflow-x: auto; text-align: center; }
+.md-math-inline { display: inline-block; vertical-align: middle; }
+.md-math-pending, .md-math-fallback { white-space: pre-wrap; }

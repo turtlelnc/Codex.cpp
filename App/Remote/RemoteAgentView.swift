@@ -49,7 +49,7 @@ struct RemoteAgentView: View {
                     if page == .projects || model.project == nil { projects }
                     else { remoteWorkspace }
                 }
-                .frame(maxWidth: 680)
+                .frame(maxWidth: page == .conversation || model.snapshot?.busy == true ? .infinity : 680)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -152,7 +152,8 @@ struct RemoteAgentView: View {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 await model.refresh()
-                try? await Task.sleep(for: .seconds(model.snapshot?.busy == true ? 1 : 2))
+                let active = model.snapshot?.busy == true || model.latestJob?.active == true
+                try? await Task.sleep(for: .milliseconds(active ? 200 : 2_000))
             }
         }
     }
@@ -374,55 +375,55 @@ struct RemoteAgentView: View {
     }
 
     private func conversation(_ state: TeamSnapshot) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    if model.selecting { ProgressView() }
-                    if state.truncated { Text("Earlier messages are outside the server’s history window.").font(.caption) }
-                    ForEach(state.rows) { row in
-                        if row.kind == "tool" {
-                            let code = row.output.flatMap(exitCode)
-                            ConversationToolRow(id: "workspace-tool-log", title: row.text,
-                                                summary: code.map { "Exit \($0)" } ??
-                                                    (row.output == nil ? "Running" : "Output available"),
-                                                details: row.details, failed: code.map { $0 != 0 } == true) {
-                                guard let call = row.callID else { return row.details ?? "" }
-                                let log = try await model.inspect("tool_log", fields: [
-                                    "session_id": .string(state.session), "call_id": .string(call)
-                                ])
-                                return [log["arguments"].display,
-                                        log["output"] == .null ? "Waiting for tool output" : log["output"].display]
-                                    .joined(separator: "\n\n")
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        if model.selecting { ProgressView() }
+                        if state.truncated { Text("Earlier messages are outside the server’s history window.").font(.caption) }
+                        ForEach(state.rows) { row in
+                            if row.kind == "tool" {
+                                let code = row.output.flatMap(exitCode)
+                                ConversationToolRow(id: "workspace-tool-log", title: row.text,
+                                                    summary: code.map { "Exit \($0)" } ??
+                                                        (row.output == nil ? "Running" : "Output available"),
+                                                    details: row.details, failed: code.map { $0 != 0 } == true) {
+                                    guard let call = row.callID else { return row.details ?? "" }
+                                    let log = try await model.inspect("tool_log", fields: [
+                                        "session_id": .string(state.session), "call_id": .string(call)
+                                    ])
+                                    return [log["arguments"].display,
+                                            log["output"] == .null ? "Waiting for tool output" : log["output"].display]
+                                        .joined(separator: "\n\n")
+                                }
+                            } else if row.kind == "user" || row.kind == "assistant" {
+                                ChatMessage(text: row.text, user: row.kind == "user", viewport: viewport.size.width)
                             }
-                        } else if row.kind == "user" {
-                            Text(verbatim: row.text).textSelection(.enabled)
-                                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(WorkspaceDesign.soft, in: RoundedRectangle(cornerRadius: 14))
-                                .padding(.leading, 30)
-                        } else if row.kind == "assistant" {
-                            Text(verbatim: row.text).textSelection(.enabled)
                         }
+                        if !state.streaming.isEmpty {
+                            ChatMessage(text: state.streaming, user: false, viewport: viewport.size.width)
+                        }
+                        if state.rows.contains(where: { row in row.output.flatMap(exitCode).map { $0 != 0 } == true }) {
+                            Button { inspector = InspectorRoute(tab: .changes) } label: {
+                                HStack {
+                                    WorkspaceIcon(name: "File")
+                                    Text("Review changes")
+                                    Spacer()
+                                    WorkspaceIcon(name: "Right", size: 15)
+                                }.padding(.horizontal, 14)
+                            }.buttonStyle(WorkspaceActionStyle())
+                        }
+                        if state.busy && state.approval == nil {
+                            Text("Working…").font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
+                        }
+                        Color.clear.frame(height: 1).id("end-of-conversation")
                     }
-                    if !state.streaming.isEmpty { Text(verbatim: state.streaming).textSelection(.enabled) }
-                    if state.rows.contains(where: { row in row.output.flatMap(exitCode).map { $0 != 0 } == true }) {
-                        Button { inspector = InspectorRoute(tab: .changes) } label: {
-                            HStack {
-                                WorkspaceIcon(name: "File")
-                                Text("Review changes")
-                                Spacer()
-                                WorkspaceIcon(name: "Right", size: 15)
-                            }.padding(.horizontal, 14)
-                        }.buttonStyle(WorkspaceActionStyle())
-                    }
-                    if state.busy && state.approval == nil {
-                        Text("Working…").font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
-                    }
-                    Color.clear.frame(height: 1).id("end-of-conversation")
+                    .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
                 }
-                .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
+                .onChange(of: state.rows.count) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
+                .onChange(of: state.streaming) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
+                .onChange(of: state.session) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
             }
-            .onChange(of: state.rows.count) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
-            .onChange(of: state.session) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
         }
     }
 
@@ -494,6 +495,7 @@ struct RemoteAgentView: View {
                 Button("Retry task") { model.restoreFailedDraft(); composing = true }
                     .font(.footnote).disabled(!model.draft.isEmpty)
             }
+            if let settingsError { Text(settingsError).font(.footnote).foregroundStyle(WorkspaceDesign.red) }
             if let error = model.pluginSelectionError {
                 Text(error).font(.footnote).foregroundStyle(WorkspaceDesign.red)
             }
@@ -548,6 +550,16 @@ struct RemoteAgentView: View {
                             WorkspaceIcon(name: "Down", size: 14)
                         }.foregroundStyle(WorkspaceDesign.muted)
                     }.buttonStyle(.plain).accessibilityLabel("Reasoning effort").accessibilityIdentifier("reasoning-settings")
+                    ChatPermissionMenu(permission: ChatPermission(rawValue: state.permission) ?? .workspace) { choice in
+                        guard let project = model.project else { return }
+                        settingsError = nil
+                        Task {
+                            do {
+                                try await model.changeProjectSetting("permission", project: project,
+                                                                     fields: ["permission": .string(choice.rawValue)])
+                            } catch { settingsError = error.localizedDescription }
+                        }
+                    }.disabled(active || model.working || model.selecting || !model.writable)
                     Spacer()
                     Button {
                         if active && model.pending == nil { stopping = model.stoppable }

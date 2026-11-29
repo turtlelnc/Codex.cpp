@@ -2,6 +2,101 @@ import XCTest
 
 final class CodexLocalAgentUITests: XCTestCase {
     @MainActor
+    func testChatRendersBundledMathMarkdown() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-chat-math"]
+        app.launch()
+        let web = app.webViews["chat-math-message"]
+        XCTAssertTrue(web.waitForExistence(timeout: 15))
+        XCTAssertTrue(web.staticTexts["Math layout"].waitForExistence(timeout: 15))
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Chat layout with formulas"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    func testLocalPermissionMenuDistinguishesAllModes() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+
+        let chooser = app.buttons["chat-permissions"]
+        XCTAssertTrue(chooser.waitForExistence(timeout: 15))
+        XCTAssertEqual(chooser.value as? String, "Workspace write")
+        chooser.tap()
+        app.buttons["Read only"].tap()
+        XCTAssertEqual(chooser.value as? String, "Read only")
+        chooser.tap()
+        app.buttons["Full Access"].tap()
+        let enable = app.buttons["Enable Full Access"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 10))
+        enable.tap()
+        XCTAssertEqual(chooser.value as? String, "Full Access")
+    }
+
+    @MainActor
+    func testDeleteActiveModelProviderFromList() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+        let settings = app.buttons["local-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        app.buttons["local-provider-add"].tap()
+        app.buttons["Codex"].tap()
+        XCTAssertTrue(app.buttons["登录 ChatGPT"].waitForExistence(timeout: 10) ||
+                      app.buttons["重新登录"].exists)
+        app.buttons["完成"].firstMatch.tap()
+        app.buttons["local-provider-add"].tap()
+        app.buttons["API"].tap()
+        XCTAssertTrue(app.staticTexts["API 格式"].waitForExistence(timeout: 10))
+        let anthropic = app.buttons["Anthropic"]
+        XCTAssertTrue(anthropic.waitForExistence(timeout: 10))
+        anthropic.tap()
+        let formatScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        formatScreenshot.name = "Provider API format"
+        formatScreenshot.lifetime = .keepAlways
+        add(formatScreenshot)
+        for (field, value) in [
+            ("local-provider-name", "Disposable"),
+            ("local-provider-base", "http://127.0.0.1:18881/v1"),
+            ("local-provider-models", "disposable-model")
+        ] {
+            let input = app.textFields[field]
+            XCTAssertTrue(input.waitForExistence(timeout: 10))
+            input.tap()
+            input.typeText(value)
+            XCTAssertEqual(input.value as? String, value)
+        }
+        let save = app.buttons["local-provider-save"]
+        if !save.isHittable { app.swipeUp() }
+        save.tap()
+        let activate = app.buttons["local-provider-use-Disposable"]
+        XCTAssertTrue(activate.waitForExistence(timeout: 10))
+        activate.tap()
+        XCTAssertFalse(activate.isEnabled)
+        let remove = app.buttons["local-provider-delete-Disposable"]
+        remove.tap()
+        app.alerts.buttons["取消"].tap()
+        XCTAssertTrue(remove.exists)
+        remove.tap()
+        app.alerts.buttons["删除"].tap()
+        XCTAssertFalse(remove.exists)
+        XCTAssertFalse(app.buttons["local-provider-use-默认模型服务"].isEnabled)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        XCTAssertTrue(app.buttons["local-provider-add"].waitForExistence(timeout: 10))
+        XCTAssertFalse(remove.exists)
+        XCTAssertFalse(app.buttons["local-provider-use-默认模型服务"].isEnabled)
+    }
+
+    @MainActor
     func testApplicationSettingsOpensPluginOptions() {
         let app = XCUIApplication()
         app.launch()
@@ -64,6 +159,7 @@ final class CodexLocalAgentUITests: XCTestCase {
         let addButton = app.buttons["local-provider-add"]
         XCTAssertTrue(addButton.waitForExistence(timeout: 10), app.debugDescription)
         addButton.tap()
+        app.buttons["API"].tap()
 
         let name = app.textFields["local-provider-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 10), app.debugDescription)
@@ -71,16 +167,10 @@ final class CodexLocalAgentUITests: XCTestCase {
         name.typeText("Fixture")
         let base = app.textFields["local-provider-base"]
         base.tap()
-        base.typeText("http://127.0.0.1:18879")
+        base.typeText("http://127.0.0.1:18881")
         let models = app.textFields["local-provider-models"]
         models.tap()
         models.typeText("fixture-chat")
-        app.swipeUp()
-        let key = app.descendants(matching: .any).matching(identifier: "local-provider-key").firstMatch
-        XCTAssertTrue(key.waitForExistence(timeout: 10), app.debugDescription)
-        key.tap()
-        key.typeText("local-fixture-key")
-        app.swipeUp()
         let save = app.buttons["local-provider-save"]
         XCTAssertTrue(save.waitForExistence(timeout: 10), app.debugDescription)
         save.tap()
@@ -103,6 +193,37 @@ final class CodexLocalAgentUITests: XCTestCase {
         let draft = app.descendants(matching: .any).matching(identifier: "local-agent-draft").firstMatch
         XCTAssertTrue(draft.waitForExistence(timeout: 10))
         draft.tap()
+        draft.typeText("Streaming check.")
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Ask the agent to work")).firstMatch.tap()
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["First delta"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Stop"].exists)
+        XCTAssertTrue(app.staticTexts["First delta and final delta."].waitForExistence(timeout: 15))
+
+        let permissions = app.buttons["chat-permissions"]
+        XCTAssertTrue(permissions.waitForExistence(timeout: 10))
+        permissions.tap()
+        app.buttons["Read only"].tap()
+        draft.tap()
+        draft.typeText("Read-only check.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Read-only verified"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Write blocked"].exists)
+        XCTAssertTrue(app.staticTexts["int sample = 42;"].exists)
+        XCTAssertFalse(app.buttons["Allow once"].exists)
+        let message = app.descendants(matching: .any).matching(identifier: "user-chat-message")
+            .containing(.staticText, identifier: "Read-only check.").firstMatch
+        XCTAssertTrue(message.exists)
+        XCTAssertLessThan(message.frame.width, app.frame.width / 3)
+        XCTAssertGreaterThan(message.frame.midX, app.frame.midX)
+        let layout = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        layout.name = "Chat bubble and tool background"
+        layout.lifetime = .keepAlways
+        add(layout)
+
+        permissions.tap()
+        app.buttons["Workspace write"].tap()
+        draft.tap()
         draft.typeText("Create hello.cpp, build it, and run it.")
         app.buttons["Send"].tap()
 
@@ -113,9 +234,68 @@ final class CodexLocalAgentUITests: XCTestCase {
         }
         XCTAssertTrue(app.staticTexts["Verified: local C++ build and execution."].waitForExistence(timeout: 75),
                       app.debugDescription)
+        permissions.tap()
+        app.buttons["Full Access"].tap()
+        let enable = app.buttons["Enable Full Access"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 10))
+        enable.tap()
+        draft.tap()
+        draft.typeText("Full Access check.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Full Access verified."].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["Allow once"].exists)
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Local Agent compiled and ran C++"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+
+        app.terminate()
+        app.launch()
+        let chatHistory = app.buttons["Chat history"]
+        XCTAssertTrue(chatHistory.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Full Access verified."].exists)
+        chatHistory.tap()
+        app.buttons.containing(.staticText, identifier: "Streaming check.").firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Full Access verified."].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["chat-permissions"].value as? String, "Workspace write")
+        chatHistory.tap()
+        app.buttons["New chat"].tap()
+        XCTAssertFalse(app.staticTexts["Full Access verified."].exists)
+        chatHistory.tap()
+        app.buttons.containing(.staticText, identifier: "Streaming check.").firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Full Access verified."].waitForExistence(timeout: 10))
+        draft.tap()
+        draft.typeText("Restore context check.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Saved context verified."].waitForExistence(timeout: 15))
+
+        draft.tap()
+        draft.typeText("Early tool check.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Using list_dir"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Allow once"].exists)
+        XCTAssertTrue(app.buttons["Allow once"].waitForExistence(timeout: 15))
+        app.buttons["Allow once"].tap()
+        XCTAssertTrue(app.staticTexts["Early tool verified."].waitForExistence(timeout: 10))
+
+        draft.tap()
+        draft.typeText("Interrupted formula check.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.webViews["chat-math-message"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Stop"].exists)
+        XCTAssertFalse(app.staticTexts["Uninterrupted tail."].exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(chatHistory.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.webViews["chat-math-message"].exists)
+        chatHistory.tap()
+        app.buttons.containing(.staticText, identifier: "Streaming check.").firstMatch.tap()
+        XCTAssertTrue(app.webViews["chat-math-message"].waitForExistence(timeout: 15))
+        let resume = app.buttons["Continue interrupted reply"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        resume.tap()
+        XCTAssertTrue(app.staticTexts["Partial output restored and continued."].waitForExistence(timeout: 15))
+
+
     }
 }

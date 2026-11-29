@@ -11,12 +11,30 @@ extension EnvironmentValues {
     }
 }
 
+enum LocalAPIFormat: String, CaseIterable, Identifiable {
+    case chat, anthropic
+
+    var id: Self { self }
+    var title: String { self == .anthropic ? "Anthropic" : "OpenAI" }
+    var path: String { self == .anthropic ? "/messages" : "/chat/completions" }
+
+    func authenticate(_ request: inout URLRequest, key: String) {
+        if self == .anthropic {
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-api-key") }
+        } else if !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+    }
+}
+
 struct LocalProviderRecord: Codable, Identifiable, Equatable {
     var id: String
     var name: String
     var base: String
     var models: [String]
     var api: String = "chat"
+    var format: LocalAPIFormat { LocalAPIFormat(rawValue: api) ?? .chat }
 }
 
 struct LocalProviderRegistry: Codable, Equatable {
@@ -69,10 +87,28 @@ enum LocalProviderStore {
         defaults.set(try JSONEncoder().encode(registry), forKey: key)
     }
 
+    static func remove(_ provider: LocalProviderRecord, from defaults: UserDefaults) throws -> LocalProviderRegistry {
+        var registry = load(defaults)
+        guard let saved = registry.providers.first(where: { $0.id == provider.id && $0.id != "codex" }) else {
+            return registry
+        }
+        let wasActive = registry.active == saved.id
+        registry.providers.removeAll { $0.id == saved.id }
+        if wasActive {
+            registry.active = (registry.providers.first { $0.api != "codex" } ?? registry.providers.first)?.id ?? ""
+        }
+        try TeamKeychain.clear(LocalProvider.keyAccount(provider: saved))
+        try save(registry, defaults)
+        if wasActive {
+            defaults.set(registry.activeProvider?.models.first ?? "", forKey: "localModelID")
+        }
+        return registry
+    }
+
     private static func migrate(_ defaults: UserDefaults) -> LocalProviderRegistry {
         let legacyBase = defaults.string(forKey: "localProviderBase")
             ?? defaults.string(forKey: "localModelEndpoint")
-        let base = legacyBase.flatMap(LocalProvider.normalize) ?? LocalProvider.defaultBase
+        let base = legacyBase.flatMap { LocalProvider.normalize($0) } ?? LocalProvider.defaultBase
         let legacyModels = defaults.string(forKey: "localProviderModels")
             ?? defaults.string(forKey: "localModelID")
             ?? LocalProvider.defaultModel
@@ -89,13 +125,13 @@ enum LocalProvider {
     static let defaultModels = "deepseek-chat"
 
     /// Normalizes a base URL or a pasted full Chat Completions URL.
-    static func normalize(_ raw: String) -> String? {
+    static func normalize(_ raw: String, format: LocalAPIFormat = .chat) -> String? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         while text.hasSuffix("/") { text.removeLast() }
-        if text.hasSuffix("/chat/completions") {
-            text.removeLast("/chat/completions".count)
-        } else if text.hasSuffix("/responses") {
+        if text.hasSuffix(format.path) {
+            text.removeLast(format.path.count)
+        } else if ["/chat/completions", "/responses", "/messages"].contains(where: text.hasSuffix) {
             return nil
         }
         while text.hasSuffix("/") { text.removeLast() }
@@ -119,25 +155,26 @@ enum LocalProvider {
         var path = parts.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
         parts.percentEncodedPath = path
+        if format == .anthropic && path.isEmpty { parts.percentEncodedPath = "/v1" }
         return parts.url?.absoluteString
     }
 
     static func chatEndpoint(provider: LocalProviderRecord) throws -> URL {
-        guard let normalized = normalize(provider.base), let url = URL(string: normalized + "/chat/completions") else {
+        guard let normalized = normalize(provider.base, format: provider.format), let url = URL(string: normalized + provider.format.path) else {
             throw LocalModelError.address
         }
         return url
     }
 
-    static func modelsURL(base: String) throws -> URL {
-        guard let normalized = normalize(base), let url = URL(string: normalized + "/models") else {
+    static func modelsURL(base: String, format: LocalAPIFormat) throws -> URL {
+        guard let normalized = normalize(base, format: format), let url = URL(string: normalized + "/models") else {
             throw LocalModelError.address
         }
         return url
     }
 
     static func keyAccount(provider: LocalProviderRecord) throws -> TeamEndpoint {
-        guard let normalized = normalize(provider.base), var parts = URLComponents(string: normalized),
+        guard let normalized = normalize(provider.base, format: provider.format), var parts = URLComponents(string: normalized),
               let scheme = parts.scheme, let host = parts.host else {
             throw LocalModelError.address
         }
@@ -188,10 +225,10 @@ enum LocalModelError: LocalizedError {
 }
 
 enum LocalModelCatalog {
-    static func fetch(base: String, key: String) async throws -> [String] {
-        var request = URLRequest(url: try LocalProvider.modelsURL(base: base))
+    static func fetch(base: String, key: String, format: LocalAPIFormat) async throws -> [String] {
+        var request = URLRequest(url: try LocalProvider.modelsURL(base: base, format: format))
         request.timeoutInterval = 20
-        if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        format.authenticate(&request, key: key)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
@@ -233,6 +270,8 @@ struct LocalAgentSettingsView: View {
     @AppStorage("localAgentUnlimitedSteps") private var unlimitedSteps = false
     @State private var registry = LocalProviderRegistry()
     @State private var editor: ProviderEditor?
+    @State private var choosingProvider = false
+    @State private var pendingRemoval: LocalProviderRecord?
     @State private var error: String?
 
     private struct ProviderEditor: Identifiable {
@@ -277,15 +316,23 @@ struct LocalAgentSettingsView: View {
                                 .buttonStyle(.borderless)
                                 .accessibilityLabel("编辑 \(provider.name)")
                                 .accessibilityIdentifier("local-provider-edit-\(provider.name)")
+                                if !codex {
+                                    Button(role: .destructive) { pendingRemoval = provider } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("删除 \(provider.name)")
+                                    .accessibilityIdentifier("local-provider-delete-\(provider.name)")
+                                }
                             }
                         }
-                        Button("添加模型服务") { editor = ProviderEditor(provider: nil) }
+                        Button("添加模型服务") { choosingProvider = true }
                             .accessibilityIdentifier("local-provider-add")
                         if let error { Text(error).foregroundStyle(.red) }
                     } header: {
                         Text("模型提供商")
                     } footer: {
-                        Text("本机 Agent 使用当前模型服务的 Chat Completions 兼容接口。")
+                        Text("可通过 Codex 登录，或配置 OpenAI、Anthropic 兼容 API。")
                     }
                 }
                 if focus != .providers {
@@ -311,6 +358,30 @@ struct LocalAgentSettingsView: View {
                 }
             }
             .onAppear(perform: load)
+            .confirmationDialog("添加模型服务", isPresented: $choosingProvider, titleVisibility: .visible) {
+                Button("Codex") {
+                    if let codex = registry.providers.first(where: { $0.id == "codex" }) {
+                        editor = ProviderEditor(provider: codex)
+                    }
+                }
+                Button("API") { editor = ProviderEditor(provider: nil) }
+                Button("取消", role: .cancel) {}
+            }
+            .alert("删除模型服务？", isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ), presenting: pendingRemoval) { provider in
+                Button("删除", role: .destructive) {
+                    do {
+                        registry = try LocalProviderStore.remove(provider, from: defaults)
+                        modelID = defaults.string(forKey: "localModelID") ?? ""
+                        error = nil
+                    } catch { self.error = error.localizedDescription }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { provider in
+                Text("将从本机移除 \(provider.name) 及其已保存的 API 密钥。")
+            }
             .sheet(item: $editor, onDismiss: { load() }) { item in
                 if item.provider?.api == "codex" {
                     LocalCodexProviderView()
@@ -359,6 +430,7 @@ struct LocalProviderFormView: View {
     @AppStorage("localModelID") private var modelID = LocalProvider.defaultModel
     let provider: LocalProviderRecord?
     let onSave: () -> Void
+    @State private var format: LocalAPIFormat = .chat
     @State private var name = ""
     @State private var base = ""
     @State private var models = ""
@@ -378,19 +450,26 @@ struct LocalProviderFormView: View {
                     TextField("名称", text: $name)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityIdentifier("local-provider-name")
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledContent("API 格式", value: format == .anthropic ? "Messages" : "Chat Completions")
+                            .font(.subheadline)
+                        Picker("API 格式", selection: $format) {
+                            ForEach(LocalAPIFormat.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("local-provider-format")
+                    }
                     TextField("API 根地址", text: $base)
                         .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
                         .accessibilityIdentifier("local-provider-base")
-                    LabeledContent("API", value: "Chat Completions")
                     TextField("模型 ID（逗号分隔）", text: $models)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityIdentifier("local-provider-models")
                     SecureField(hasKey ? "API 密钥（已保存，留空保持不变）" : "API 密钥（可留空）", text: $key)
                         .textInputAutocapitalization(.never)
                         .accessibilityIdentifier("local-provider-key")
-                    Button("保存模型服务") { save() }
-                        .disabled(busy)
-                        .accessibilityIdentifier("local-provider-save")
                     Button("获取模型列表") { Task { await fetchModels() } }
                         .disabled(busy)
                     if busy { ProgressView() }
@@ -399,7 +478,7 @@ struct LocalProviderFormView: View {
                 } header: {
                     Text(editing ? "编辑模型服务" : "添加模型服务")
                 } footer: {
-                    Text("本机 Agent 使用 Chat Completions 兼容接口，例如 https://api.deepseek.com 或 https://api.openai.com/v1。密钥留空表示服务不需要密钥。")
+                    Text(format == .anthropic ? "Messages API，例如 https://api.anthropic.com/v1。" : "Chat Completions API，例如 https://api.openai.com/v1。")
                 }
                 if editing {
                     Section {
@@ -412,16 +491,23 @@ struct LocalProviderFormView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle(editing ? "编辑模型服务" : "添加模型服务")
             .interactiveDismissDisabled(busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }.disabled(busy)
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                        Button("保存模型服务") { save() }
+                        .disabled(busy)
+                        .accessibilityIdentifier("local-provider-save")
+                }
             }
             .onAppear(perform: load)
             .onChange(of: base) { _, _ in refreshKeyState() }
-            .confirmationDialog("删除 \(name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            .onChange(of: format) { _, _ in refreshKeyState() }
+            .confirmationDialog("删除 \(provider?.name ?? name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除模型服务", role: .destructive) { remove() }
                 Button("取消", role: .cancel) {}
             }
@@ -430,6 +516,7 @@ struct LocalProviderFormView: View {
 
     private func load() {
         if let provider {
+            format = provider.format
             name = provider.name
             base = provider.base
             models = provider.models.joined(separator: ", ")
@@ -439,7 +526,7 @@ struct LocalProviderFormView: View {
 
     private func refreshKeyState() {
         guard let provider else { hasKey = false; return }
-        let record = LocalProviderRecord(id: provider.id, name: provider.name, base: base, models: provider.models)
+        let record = LocalProviderRecord(id: provider.id, name: provider.name, base: base, models: provider.models, api: format.rawValue)
         hasKey = !(LocalProvider.storedKey(provider: record) ?? "").isEmpty
     }
 
@@ -451,7 +538,7 @@ struct LocalProviderFormView: View {
             error = "请填写模型服务名称。"
             return
         }
-        guard let normalized = LocalProvider.normalize(base) else {
+        guard let normalized = LocalProvider.normalize(base, format: format) else {
             error = LocalModelError.address.localizedDescription
             return
         }
@@ -466,7 +553,7 @@ struct LocalProviderFormView: View {
             var registry = LocalProviderStore.load(defaults)
             let record: LocalProviderRecord
             if let provider {
-                record = LocalProviderRecord(id: provider.id, name: trimmed, base: normalized, models: parsed)
+                record = LocalProviderRecord(id: provider.id, name: trimmed, base: normalized, models: parsed, api: format.rawValue)
                 if let index = registry.providers.firstIndex(where: { $0.id == provider.id }) {
                     registry.providers[index] = record
                 } else {
@@ -474,7 +561,7 @@ struct LocalProviderFormView: View {
                 }
             } else {
                 record = LocalProviderRecord(id: UUID().uuidString.lowercased(), name: trimmed,
-                                             base: normalized, models: parsed)
+                                             base: normalized, models: parsed, api: format.rawValue)
                 registry.providers.append(record)
                 if registry.active.isEmpty { registry.active = record.id }
             }
@@ -496,7 +583,7 @@ struct LocalProviderFormView: View {
         guard let provider else { return }
         error = nil
         status = ""
-        let record = LocalProviderRecord(id: provider.id, name: provider.name, base: base, models: provider.models)
+        let record = LocalProviderRecord(id: provider.id, name: provider.name, base: base, models: provider.models, api: format.rawValue)
         guard let account = try? LocalProvider.keyAccount(provider: record) else {
             error = LocalModelError.address.localizedDescription
             return
@@ -512,23 +599,9 @@ struct LocalProviderFormView: View {
     private func remove() {
         guard let provider else { return }
         error = nil
-        let record = LocalProviderRecord(id: provider.id, name: provider.name, base: base, models: provider.models)
         do {
-            if let account = try? LocalProvider.keyAccount(provider: record) {
-                try? TeamKeychain.clear(account)
-            }
-            var registry = LocalProviderStore.load(defaults)
-            registry.providers.removeAll { $0.id == provider.id }
-            if registry.active == provider.id {
-                registry.active = registry.providers.first?.id ?? ""
-            }
-            try LocalProviderStore.save(registry, defaults)
-            if let active = registry.activeProvider, !active.models.contains(modelID),
-               let first = active.models.first {
-                modelID = first
-            } else if registry.activeProvider == nil {
-                modelID = ""
-            }
+            _ = try LocalProviderStore.remove(provider, from: defaults)
+            modelID = defaults.string(forKey: "localModelID") ?? ""
             onSave()
             dismiss()
         } catch { self.error = error.localizedDescription }
@@ -537,16 +610,16 @@ struct LocalProviderFormView: View {
     private func fetchModels() async {
         error = nil
         status = ""
-        guard let normalized = LocalProvider.normalize(base) else {
+        guard let normalized = LocalProvider.normalize(base, format: format) else {
             error = LocalModelError.address.localizedDescription
             return
         }
         busy = true
         defer { busy = false }
         do {
-            let record = LocalProviderRecord(id: provider?.id ?? "new", name: name, base: normalized, models: [])
+            let record = LocalProviderRecord(id: provider?.id ?? "new", name: name, base: normalized, models: [], api: format.rawValue)
             let credential = LocalProvider.storedKey(provider: record, field: key) ?? ""
-            let fetched = try await LocalModelCatalog.fetch(base: normalized, key: credential)
+            let fetched = try await LocalModelCatalog.fetch(base: normalized, key: credential, format: format)
             let merged = LocalProvider.mergedModels(configured: models, fetched: fetched)
             models = merged.joined(separator: ", ")
             status = "已获取 \(fetched.count) 个模型"
@@ -706,7 +779,7 @@ struct LocalModelPicker: View {
         signedIn = true
         let key = LocalProvider.storedKey(provider: provider) ?? ""
         do {
-            fetched = try await LocalModelCatalog.fetch(base: provider.base, key: key)
+            fetched = try await LocalModelCatalog.fetch(base: provider.base, key: key, format: provider.format)
         } catch {
             if provider.models.isEmpty {
                 self.error = error.localizedDescription

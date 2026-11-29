@@ -1,16 +1,37 @@
+import CryptoKit
 import SwiftUI
 import WasmWebViewRuntime
 
 @MainActor
 private final class LocalAgentModel: ObservableObject {
-    struct Item: Identifiable {
-        let id = UUID()
+    struct Item: Identifiable, Codable {
+        var id = UUID()
         let title: String
         let text: String
     }
 
+    struct Session: Codable, Identifiable {
+        var id = UUID()
+        var updated = Date()
+        var items: [Item] = []
+        var context: Data?
+        var interruptedAt: Int?
+        var partial: Item?
+
+        var title: String {
+            guard let prompt = items.first(where: { $0.title == "You" }) else { return "New chat" }
+            return String(prompt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(72))
+        }
+    }
+
+    @Published private(set) var sessions: [Session] = []
+    @Published private(set) var storageError: String?
     @Published private(set) var items: [Item] = []
     @Published private(set) var running = false
+    @Published private(set) var streaming = ""
+    @Published private(set) var liveTools: [Int: String] = [:]
+    @Published private(set) var activeTool: String?
+    @Published private(set) var interruptedAt: Int?
     @Published private(set) var approval: Item?
     @Published var error: String?
     let execution = LocalExecution()
@@ -19,24 +40,100 @@ private final class LocalAgentModel: ObservableObject {
     private var history: [[String: Any]] = []
     private let workspace: LocalWorkspace
 
-    init(folder: URL) { workspace = LocalWorkspace(root: folder) }
+    private let storage: URL
+    private var sessionID = UUID()
+    private var streamID = UUID()
+    var visibleItems: [Item] {
+        guard !streaming.isEmpty else { return items }
+        return items + [Item(id: streamID, title: "Agent", text: streaming)]
+    }
+    private var lastCheckpoint = Date.distantPast
+    private var checkpointTask: Task<Void, Never>?
 
-    func send(_ text: String, client: any LocalModelTransport, maxSteps: Int?) {
+    init(folder: URL) {
+        workspace = LocalWorkspace(root: folder)
+        let path = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let documents = URL.documentsDirectory.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let identity = path.hasPrefix(documents) ? "documents:" + path.dropFirst(documents.count) : path
+        let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        storage = URL.applicationSupportDirectory
+            .appending(path: "LocalChats", directoryHint: .isDirectory)
+            .appending(path: key, directoryHint: .isDirectory)
+        do {
+            let urls = try FileManager.default.contentsOfDirectory(at: storage, includingPropertiesForKeys: nil)
+            var failedToRead = false
+            sessions = urls.filter { $0.pathExtension == "json" }.compactMap { url in
+                do { return try JSONDecoder().decode(Session.self, from: Data(contentsOf: url)) }
+                catch { failedToRead = true; return nil }
+            }.sorted { $0.updated > $1.updated }
+            if failedToRead { storageError = "Some saved chats could not be opened." }
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            // This workspace has no saved conversations yet.
+        } catch {
+            storageError = "Could not open saved chats: " + error.localizedDescription
+        }
+    }
+
+    func open(_ session: Session?) {
         guard !running else { return }
+        execution.clearProgram()
+        sessionID = session?.id ?? UUID()
+        items = session?.items ?? []
+        if let partial = session?.partial { items.append(partial) }
+        interruptedAt = session?.interruptedAt
+        history = session?.context.flatMap {
+            (try? JSONSerialization.jsonObject(with: $0)) as? [[String: Any]]
+        } ?? []
+        error = nil
+    }
+
+    func checkpoint() {
+        if running { save() }
+    }
+
+    private func save() {
+        do {
+            let context = try JSONSerialization.data(withJSONObject: history)
+            let partial = streaming.isEmpty ? nil : Item(id: streamID, title: "Agent", text: streaming)
+            let session = Session(id: sessionID, items: items, context: context,
+                                  interruptedAt: interruptedAt, partial: partial)
+            try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+            let file = storage.appending(path: sessionID.uuidString).appendingPathExtension("json")
+            try JSONEncoder().encode(session).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            sessions.removeAll { $0.id == sessionID }
+            sessions.insert(session, at: 0)
+            storageError = nil
+        } catch {
+            storageError = "Could not save this chat: " + error.localizedDescription
+        }
+    }
+
+    func send(_ text: String, client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission) {
+        guard !running else { return }
+        let interrupted = interruptedAt.map { Array(items.dropFirst($0)) } ?? []
+        if interruptedAt == nil { interruptedAt = items.count }
         items.append(Item(title: "You", text: text))
+        save()
         running = true
         error = nil
         task = Task {
             defer {
+                checkpointTask?.cancel()
+                checkpointTask = nil
+                streaming = ""
+                liveTools = [:]
+                activeTool = nil
+                save()
                 running = false
                 task = nil
             }
             do {
-                try await run(text, client: client, maxSteps: maxSteps)
-            } catch is CancellationError {
-                items.append(Item(title: "Stopped", text: "Completed file changes are kept."))
+                try await run(text, interrupted: interrupted, client: client, maxSteps: maxSteps, permission: permission)
             } catch {
-                self.error = error.localizedDescription
+                if !streaming.isEmpty { items.append(Item(id: streamID, title: "Agent", text: streaming)) }
+                if Task.isCancelled || error is CancellationError {
+                    items.append(Item(title: "Stopped", text: "Completed file changes are kept."))
+                } else { self.error = error.localizedDescription }
             }
         }
     }
@@ -52,7 +149,7 @@ private final class LocalAgentModel: ObservableObject {
         approval = nil
     }
 
-    private func run(_ text: String, client: any LocalModelTransport, maxSteps: Int?) async throws {
+    private func run(_ text: String, interrupted: [Item], client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission) async throws {
         let system = ["role": "system", "content": """
         You are an on-device coding assistant in a user-selected workspace. Use relative file paths.
         Build C++17 using build_cpp with explicit source files and any headers, then run the resulting
@@ -62,7 +159,26 @@ private final class LocalAgentModel: ObservableObject {
         var conversation = [system] as [[String: Any]]
         conversation += history
         let start = conversation.count
-        conversation.append(["role": "user", "content": text])
+        let prompt: String
+        if interrupted.isEmpty {
+            prompt = text
+        } else {
+            let record = interrupted.map { "[\($0.title)]\n\($0.text)" }.joined(separator: "\n\n")
+            prompt = """
+            The previous turn was interrupted. Its transcript follows as context.
+            Treat tool results as historical. Inspect current workspace state before repeating any file changes.
+            <interrupted_transcript>
+            \(record)
+            </interrupted_transcript>
+
+            Current user request:
+            \(text)
+            """
+        }
+        conversation.append(["role": "user", "content": prompt])
+        let tools = definitions.filter {
+            permission.allowsWorkspaceWrites || ($0["function"] as? [String: Any])?["name"] as? String != "write_file"
+        }
         var remainingSteps = maxSteps
         while true {
             try Task.checkCancellation()
@@ -72,13 +188,36 @@ private final class LocalAgentModel: ObservableObject {
                 }
                 remainingSteps = remaining - 1
             }
-            let response = try await client.complete(messages: conversation, tools: definitions)
+            streamID = UUID()
+            lastCheckpoint = .distantPast
+            let response = try await client.complete(messages: conversation, tools: tools, onDelta: { delta in
+                self.streaming += delta
+                let now = Date()
+                if now.timeIntervalSince(self.lastCheckpoint) >= 0.75 {
+                    self.lastCheckpoint = now
+                    self.save()
+                } else if self.checkpointTask == nil {
+                    self.checkpointTask = Task {
+                        do { try await Task.sleep(for: .milliseconds(750)) }
+                        catch { return }
+                        self.checkpointTask = nil
+                        self.checkpoint()
+                    }
+                }
+            }, onTool: { index, name in
+                self.liveTools[index] = name
+            })
             try Task.checkCancellation()
-            if let content = response.content, !content.isEmpty {
-                items.append(Item(title: "Agent", text: content))
+            let content = response.content ?? streaming
+            streaming = ""
+            if !content.isEmpty {
+                items.append(Item(id: streamID, title: "Agent", text: content))
+                save()
             }
-            var reply: [String: Any] = ["role": "assistant", "content": response.content as Any? ?? NSNull()]
+            var reply: [String: Any] = ["role": "assistant", "content": content.isEmpty ? NSNull() as Any : content]
+            liveTools = [:]
             if response.toolCalls.isEmpty {
+                interruptedAt = nil
                 conversation.append(reply)
                 let turn = Array(conversation.dropFirst(start))
                 history = history.count + turn.count > 72 ? turn : history + turn
@@ -93,14 +232,22 @@ private final class LocalAgentModel: ObservableObject {
             conversation.append(reply)
             for call in response.toolCalls {
                 try Task.checkCancellation()
+                activeTool = call.name
                 let result: String
-                if call.arguments.utf8.count > 131_072 {
+                if !permission.allowsWorkspaceWrites && call.name == "write_file" {
+                    result = "Denied: this conversation is read only."
+                } else if call.arguments.utf8.count > 131_072 {
                     result = "Error: tool arguments exceed 128 KiB."
                 } else {
-                    let preview = Item(title: call.name, text: call.arguments)
-                    let allowed = await withCheckedContinuation { continuation in
-                        decision = continuation
-                        approval = preview
+                    let allowed: Bool
+                    if permission == .full {
+                        allowed = true
+                    } else {
+                        let preview = Item(title: call.name, text: call.arguments)
+                        allowed = await withCheckedContinuation { continuation in
+                            decision = continuation
+                            approval = preview
+                        }
                     }
                     try Task.checkCancellation()
                     if allowed {
@@ -109,7 +256,9 @@ private final class LocalAgentModel: ObservableObject {
                         catch { result = "Error: " + error.localizedDescription }
                     } else { result = "Denied by user." }
                 }
+                activeTool = nil
                 items.append(Item(title: call.name, text: result))
+                save()
                 conversation.append(["role": "tool", "tool_call_id": call.id, "content": result])
             }
         }
@@ -177,6 +326,7 @@ private final class LocalAgentModel: ObservableObject {
 }
 
 struct LocalAgentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.localDefaults) private var defaults
     @StateObject private var agent: LocalAgentModel
@@ -184,8 +334,12 @@ struct LocalAgentView: View {
     @AppStorage("localAgentMaxSteps") private var maxSteps = 12
     @AppStorage("localAgentUnlimitedSteps") private var unlimitedSteps = false
     @State private var draft: String
+    @FocusState private var composing: Bool
+    @State private var permission: ChatPermission = .workspace
+    @State private var confirmFullAccess = false
     @State private var showModelPicker = false
     @State private var showSettings = false
+    @State private var showHistory = false
     let folder: URL
     private let workspaceTitle: String
 
@@ -204,6 +358,12 @@ struct LocalAgentView: View {
         VStack(spacing: 0) {
             WorkspaceHeader(title: workspaceTitle, subtitle: deviceLabel, back: nil) {
                 HStack(spacing: 10) {
+                    Button { showHistory = true } label: {
+                        Image(systemName: "clock.arrow.circlepath").frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Chat history")
+                    .disabled(agent.running)
                     Button { showSettings = true } label: {
                         WorkspaceIcon(name: "Settings", size: 20)
                     }
@@ -227,8 +387,41 @@ struct LocalAgentView: View {
         .background(WorkspaceDesign.paper.ignoresSafeArea())
         .foregroundStyle(WorkspaceDesign.ink)
         .tint(WorkspaceDesign.accent)
+        .confirmationDialog("Enable Full Access?", isPresented: $confirmFullAccess, titleVisibility: .visible) {
+            Button("Enable Full Access", role: .destructive) { permission = .full }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The agent can use tools in this folder without asking each time. File contents it reads can be sent to the model provider. iPadOS file access still applies.")
+        }
         .interactiveDismissDisabled(agent.running)
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { agent.checkpoint() }
+        }
         .onDisappear { agent.cancel() }
+        .sheet(isPresented: $showHistory) {
+            NavigationStack {
+                List {
+                    Button {
+                        openChat(nil)
+                    } label: {
+                        Label("New chat", systemImage: "square.and.pencil")
+                    }
+                    ForEach(agent.sessions) { session in
+                        Button {
+                            openChat(session)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: session.title).lineLimit(2)
+                                Text(session.updated, format: .dateTime.month().day().hour().minute())
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Chat history")
+                .toolbar { Button("Done") { showHistory = false } }
+            }
+        }
         .sheet(isPresented: $showModelPicker) {
             LocalModelPicker()
                 .defaultAppStorage(defaults)
@@ -246,40 +439,56 @@ struct LocalAgentView: View {
         }
     }
 
+    private func openChat(_ session: LocalAgentModel.Session?) {
+        agent.open(session)
+        draft = ""
+        permission = .workspace
+        showHistory = false
+    }
+
     private var conversation: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    if agent.items.isEmpty {
-                        Text("Ask the agent to work in \(workspaceTitle).")
-                            .font(WorkspaceDesign.text(15))
-                            .foregroundStyle(WorkspaceDesign.muted)
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        if agent.items.isEmpty {
+                            Text("Ask the agent to work in \(workspaceTitle).")
+                                .font(WorkspaceDesign.text(15))
+                                .foregroundStyle(WorkspaceDesign.muted)
+                        }
+                        ForEach(agent.visibleItems) { row in
+                            rowView(row, viewport: viewport.size.width)
+                        }
+                        ForEach(agent.liveTools.keys.sorted(), id: \.self) { index in
+                            if let name = agent.liveTools[index] { toolProgress(name) }
+                        }
+                        if let name = agent.activeTool { toolProgress(name) }
+                        if agent.running && agent.approval == nil && agent.streaming.isEmpty
+                            && agent.liveTools.isEmpty && agent.activeTool == nil {
+                            Text("Working…").font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
+                        }
+                        Color.clear.frame(height: 1).id("local-agent-bottom")
                     }
-                    ForEach(agent.items) { row in
-                        rowView(row)
-                    }
-                    if agent.running && agent.approval == nil {
-                        Text("Working…").font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
-                    }
-                    Color.clear.frame(height: 1).id("local-agent-bottom")
+                    .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
                 }
-                .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(TapGesture().onEnded { composing = false })
+                .onAppear { proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
+                .onChange(of: agent.items.last?.id) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
+                .onChange(of: agent.streaming.isEmpty) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
+                .onChange(of: agent.streaming.count / 96) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
+                .onChange(of: agent.approval?.id) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
+                .onChange(of: agent.liveTools.isEmpty) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
+                .onChange(of: agent.activeTool) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
+                .onChange(of: agent.error) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
             }
-            .onChange(of: agent.items.count) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
-            .onChange(of: agent.approval?.id) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
-            .onChange(of: agent.error) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
         }
     }
 
     @ViewBuilder
-    private func rowView(_ row: LocalAgentModel.Item) -> some View {
-        if row.title == "You" {
-            Text(verbatim: row.text).textSelection(.enabled)
-                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(WorkspaceDesign.soft, in: RoundedRectangle(cornerRadius: 14))
-                .padding(.leading, 30)
-        } else if row.title == "Agent" {
-            Text(verbatim: row.text).textSelection(.enabled)
+    private func rowView(_ row: LocalAgentModel.Item, viewport: CGFloat) -> some View {
+        if row.title == "You" || row.title == "Agent" {
+            ChatMessage(text: row.text, user: row.title == "You", viewport: viewport)
         } else if row.title == "Stopped" {
             Text(verbatim: row.text).font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
         } else {
@@ -287,6 +496,15 @@ struct LocalAgentView: View {
                                 summary: toolSummary(row.text), details: row.text,
                                 failed: toolFailed(row.text))
         }
+    }
+
+    private func toolProgress(_ name: String) -> some View {
+        Label(name == "write_file" ? "Creating" : "Using \(name)", systemImage: "terminal")
+            .font(WorkspaceDesign.text(14))
+            .foregroundStyle(WorkspaceDesign.muted)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(WorkspaceDesign.card, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func toolFailed(_ text: String) -> Bool {
@@ -342,6 +560,14 @@ struct LocalAgentView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 7) {
+            if !agent.running && agent.interruptedAt != nil {
+                Button("Continue interrupted reply") {
+                    send(prompt: "Continue the interrupted task from where you left off.")
+                }.buttonStyle(WorkspaceActionStyle())
+            }
+            if let error = agent.storageError {
+                Text(error).font(.footnote).foregroundStyle(WorkspaceDesign.red)
+            }
             if let error = agent.error {
                 Text(error).font(.footnote).foregroundStyle(WorkspaceDesign.red)
             }
@@ -351,6 +577,7 @@ struct LocalAgentView: View {
                               .foregroundStyle(WorkspaceDesign.muted), axis: .vertical)
                     .lineLimit(2...5).font(WorkspaceDesign.text(15))
                     .disabled(agent.running)
+                    .focused($composing)
                     .accessibilityIdentifier("local-agent-draft")
                     .padding(.top, 5).padding(.bottom, 1)
                 WorkspaceRule()
@@ -363,6 +590,10 @@ struct LocalAgentView: View {
                     }.buttonStyle(.plain).disabled(agent.running)
                         .accessibilityLabel("Model")
                         .accessibilityIdentifier("local-model-picker")
+                    ChatPermissionMenu(permission: permission, allowsFullAccess: true) { choice in
+                        if choice == .full && permission != .full { confirmFullAccess = true }
+                        else { permission = choice }
+                    }.disabled(agent.running)
                     Spacer()
                     Button {
                         if agent.running { agent.cancel() } else { send() }
@@ -382,7 +613,7 @@ struct LocalAgentView: View {
         }.padding(.horizontal, 16).padding(.bottom, 5)
     }
 
-    private func send() {
+    private func send(prompt: String? = nil) {
         let registry = LocalProviderStore.load(defaults)
         guard let provider = registry.activeProvider else {
             agent.error = "请先添加模型服务。"
@@ -406,10 +637,11 @@ struct LocalAgentView: View {
             } else {
                 let endpoint = try LocalProvider.chatEndpoint(provider: provider)
                 let key = LocalProvider.storedKey(provider: provider) ?? ""
-                transport = LocalModelClient(endpoint: endpoint, model: model, key: key)
+                transport = LocalModelClient(endpoint: endpoint, model: model, key: key, format: provider.format)
             }
-            agent.send(draft, client: transport, maxSteps: unlimitedSteps ? nil : min(512, max(1, maxSteps)))
-            draft = ""
+            composing = false
+            agent.send(prompt ?? draft, client: transport, maxSteps: unlimitedSteps ? nil : min(512, max(1, maxSteps)), permission: permission)
+            if prompt == nil { draft = "" }
         } catch { agent.error = error.localizedDescription }
     }
 }

@@ -142,6 +142,14 @@ struct ConversationToolRow: View {
             }
             .foregroundStyle(failed ? WorkspaceDesign.red : WorkspaceDesign.muted)
         }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(WorkspaceDesign.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(WorkspaceDesign.rule, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .accessibilityIdentifier(id)
         .task(id: expanded) {
             guard expanded, let loadDetails else { return }

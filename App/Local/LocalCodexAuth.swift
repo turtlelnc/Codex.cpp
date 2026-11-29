@@ -288,7 +288,8 @@ final class LocalCodexClient: LocalModelTransport {
 
     init(model: String) { self.model = model }
 
-    func complete(messages: [[String: Any]], tools: [[String: Any]]) async throws -> AgentCompletion {
+    @MainActor func complete(messages: [[String: Any]], tools: [[String: Any]],
+                             onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
         let credentials = try await CodexAuth.access()
         let (instructions, input) = Self.convert(messages)
         let body: [String: Any] = [
@@ -304,11 +305,21 @@ final class LocalCodexClient: LocalModelTransport {
         let data = try JSONSerialization.data(withJSONObject: body)
         var headers = CodexAuthAPI.codexHeaders(credentials, accept: "text/event-stream")
         headers["Content-Type"] = "application/json"
-        let (status, responseData) = try await CodexHTTP.data(url: CodexAuthAPI.responsesURL, method: "POST",
-                                                              body: data, contentType: "application/json",
-                                                              headers: headers, timeout: 1800)
-        guard (200..<300).contains(status) else { throw CodexAuthError.http(status) }
-        return try Self.parseStream(String(decoding: responseData, as: UTF8.self))
+        var request = URLRequest(url: CodexAuthAPI.responsesURL)
+        request.httpMethod = "POST"
+        request.httpBody = data
+        request.timeoutInterval = 1800
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForRequest = 1800
+        configuration.timeoutIntervalForResource = 1830
+        let session = URLSession(configuration: configuration, delegate: DirectRequests(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw CodexAuthError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else { throw CodexAuthError.http(http.statusCode) }
+        return try await Self.parseStream(bytes, onDelta: onDelta, onTool: onTool)
     }
 
     private static func convert(_ messages: [[String: Any]]) -> (String, [[String: Any]]) {
@@ -367,17 +378,26 @@ final class LocalCodexClient: LocalModelTransport {
         }
     }
 
-    private static func parseStream(_ raw: String) throws -> AgentCompletion {
+    private static func parseStream(_ bytes: URLSession.AsyncBytes,
+                                    onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
         var done: [Int: [String: Any]] = [:]
         var completed = false
         var responseID = ""
-        for line in raw.split(separator: "\n", omittingEmptySubsequences: false) {
-            guard line.hasPrefix("data: ") else { continue }
-            let payload = String(line.dropFirst("data: ".count))
-            guard payload != "[DONE]" else { continue }
-            guard let data = payload.data(using: .utf8),
-                  let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let type = event["type"] as? String else { continue }
+        var streamedText = ""
+        for try await line in bytes.lines {
+            guard let payload = ModelSSE.payload(line) else { continue }
+            if payload == "[DONE]" { break }
+            let event = try ModelSSE.object(payload)
+            guard let type = event["type"] as? String else { continue }
+            if type == "response.output_text.delta", let text = event["delta"] as? String {
+                streamedText += text
+                onDelta(text)
+            }
+            if (type == "response.output_item.added" || type == "response.output_item.done"),
+               let item = event["item"] as? [String: Any], item["type"] as? String == "function_call",
+               let name = item["name"] as? String, !name.isEmpty {
+                onTool(number(event["output_index"]) ?? 0, name)
+            }
             if type == "response.output_item.done" {
                 if let item = event["item"] as? [String: Any] {
                     done[number(event["output_index"]) ?? done.count] = item
@@ -390,7 +410,7 @@ final class LocalCodexClient: LocalModelTransport {
                         for (index, item) in output.enumerated() { done[index] = item }
                     }
                 }
-            } else if type == "response.failed" {
+            } else if type == "response.failed" || type == "response.incomplete" || type == "error" {
                 throw CodexAuthError.failed("Codex 后端返回了失败响应。")
             }
         }
@@ -410,6 +430,7 @@ final class LocalCodexClient: LocalModelTransport {
                 }
             }
         }
+        if text.isEmpty { text = streamedText }
         guard !text.isEmpty || !calls.isEmpty else {
             throw CodexAuthError.failed("Codex 响应不包含文本或工具调用。")
         }

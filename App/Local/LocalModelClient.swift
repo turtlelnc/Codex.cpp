@@ -1,7 +1,8 @@
 import Foundation
 
 protocol LocalModelTransport {
-    func complete(messages: [[String: Any]], tools: [[String: Any]]) async throws -> AgentCompletion
+    @MainActor func complete(messages: [[String: Any]], tools: [[String: Any]],
+                             onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion
 }
 
 struct AgentToolCall: Codable {
@@ -37,11 +38,13 @@ final class LocalModelClient: LocalModelTransport {
     let model: String
     private let key: String
     private let session: URLSession
+    private let format: LocalAPIFormat
 
-    init(endpoint: URL, model: String, key: String) {
+    init(endpoint: URL, model: String, key: String, format: LocalAPIFormat) {
         self.endpoint = endpoint
         self.model = model
         self.key = key
+        self.format = format
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 90
         config.timeoutIntervalForResource = 120
@@ -50,39 +53,66 @@ final class LocalModelClient: LocalModelTransport {
 
     deinit { session.invalidateAndCancel() }
 
-    func complete(messages: [[String: Any]], tools: [[String: Any]]) async throws -> AgentCompletion {
+    @MainActor func complete(messages: [[String: Any]], tools: [[String: Any]],
+                             onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
         var body: [String: Any] = [
             "model": model,
             "messages": messages,
             "max_tokens": 4096,
+            "stream": true,
         ]
         if !tools.isEmpty {
             body["tools"] = tools
             body["tool_choice"] = "auto"
         }
+        if format == .anthropic {
+            body.removeValue(forKey: "tool_choice")
+            body["messages"] = try AnthropicMessages.encode(messages)
+            body["system"] = messages.filter { $0["role"] as? String == "system" }
+                .compactMap { $0["content"] as? String }.joined(separator: "\n\n")
+            body["tools"] = tools.isEmpty ? nil : AnthropicMessages.tools(tools)
+        }
         let data = try JSONSerialization.data(withJSONObject: body, options: [])
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+        format.authenticate(&request, key: key)
         request.httpBody = data
         request.timeoutInterval = 120
 
-        let (responseData, response): (Data, URLResponse)
         do {
-            (responseData, response) = try await session.data(for: request)
-        } catch {
-            if Task.isCancelled || (error as NSError).code == NSURLErrorCancelled {
-                throw CancellationError()
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw AgentAPIError.invalidResponse("non-HTTP response")
             }
+            guard (200..<300).contains(http.statusCode) else {
+                throw AgentAPIError.http(status: http.statusCode, detail: "The model request failed.")
+            }
+            if http.mimeType?.lowercased() == "text/event-stream" {
+                if format == .anthropic {
+                    return try await AnthropicMessages.read(bytes, status: http.statusCode, onDelta: onDelta, onTool: onTool)
+                }
+                return try await Self.readStream(bytes, status: http.statusCode, onDelta: onDelta, onTool: onTool)
+            }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < 2_097_152 else { throw AgentAPIError.invalidResponse("response too large") }
+                data.append(byte)
+            }
+            if format == .anthropic {
+                let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+                return try AnthropicMessages.completion(root, status: http.statusCode)
+            }
+            return try Self.parseResponse(data, status: http.statusCode)
+        } catch {
+            if Task.isCancelled || (error as NSError).code == NSURLErrorCancelled { throw CancellationError() }
+            if let error = error as? AgentAPIError { throw error }
             throw AgentAPIError.transport(redacted(error.localizedDescription))
         }
-        guard let http = response as? HTTPURLResponse else {
-            throw AgentAPIError.invalidResponse("non-HTTP response")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw AgentAPIError.http(status: http.statusCode, detail: "The model request failed.")
-        }
+    }
+
+    private static func parseResponse(_ responseData: Data, status: Int) throws -> AgentCompletion {
         guard let root = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any] else {
             throw AgentAPIError.invalidResponse("response is not a JSON object")
         }
@@ -105,9 +135,61 @@ final class LocalModelClient: LocalModelTransport {
         return AgentCompletion(
             content: content,
             toolCalls: calls,
-            httpStatus: http.statusCode,
+            httpStatus: status,
             requestID: root["id"] as? String
         )
+    }
+
+    private struct PartialCall {
+        var id = ""
+        var name = ""
+        var arguments = ""
+    }
+
+    private static func readStream(_ bytes: URLSession.AsyncBytes, status: Int,
+                                   onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
+        var text = ""
+        var calls: [Int: PartialCall] = [:]
+        var finish: String?
+        var id: String?
+        for try await line in bytes.lines {
+            guard let payload = ModelSSE.payload(line) else { continue }
+            if payload == "[DONE]" { break }
+            let event = try ModelSSE.object(payload)
+            guard event["error"] == nil else { throw AgentAPIError.invalidResponse("The provider returned an error.") }
+            if let responseID = event["id"] as? String { id = responseID }
+            guard let choice = (event["choices"] as? [[String: Any]])?.first else { continue }
+            if let reason = choice["finish_reason"] as? String { finish = reason }
+            guard let delta = choice["delta"] as? [String: Any] else { continue }
+            if let part = delta["content"] as? String, !part.isEmpty {
+                text += part
+                onDelta(part)
+            }
+            for fragment in delta["tool_calls"] as? [[String: Any]] ?? [] {
+                guard let index = fragment["index"] as? Int, (0..<8).contains(index) else {
+                    throw AgentAPIError.invalidResponse("invalid streamed tool index")
+                }
+                if let id = fragment["id"] as? String { calls[index, default: PartialCall()].id += id }
+                if let function = fragment["function"] as? [String: Any] {
+                    if let name = function["name"] as? String, !name.isEmpty {
+                        calls[index, default: PartialCall()].name += name
+                        onTool(index, calls[index, default: PartialCall()].name)
+                    }
+                    calls[index, default: PartialCall()].arguments += function["arguments"] as? String ?? ""
+                }
+            }
+        }
+        guard let finish, calls.isEmpty || finish == "tool_calls" else {
+            throw AgentAPIError.invalidResponse("The stream ended before the turn completed.")
+        }
+        let tools = try calls.keys.sorted().map { index -> AgentToolCall in
+            guard let call = calls[index], !call.id.isEmpty, !call.name.isEmpty else {
+                throw AgentAPIError.invalidResponse("incomplete streamed tool call")
+            }
+            return AgentToolCall(id: call.id, name: call.name, arguments: call.arguments)
+        }
+        return AgentCompletion(content: text.isEmpty ? nil : text, toolCalls: tools,
+                               httpStatus: status, requestID: id)
     }
 
     private func redacted(_ text: String) -> String {
@@ -116,5 +198,133 @@ final class LocalModelClient: LocalModelTransport {
             value = String(value[..<range.lowerBound]) + "Bearer [REDACTED]"
         }
         return value
+    }
+}
+
+enum ModelSSE {
+    static func payload(_ line: String) -> String? {
+        guard line.hasPrefix("data:") else { return nil }
+        let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        return data.isEmpty ? nil : data
+    }
+
+    static func object(_ payload: String) throws -> [String: Any] {
+        guard let event = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else {
+            throw AgentAPIError.invalidResponse("invalid stream event")
+        }
+        return event
+    }
+}
+
+
+private enum AnthropicMessages {
+    private typealias Object = [String: Any]
+    private static let invalid = AgentAPIError.invalidResponse("Incomplete or invalid Anthropic message.")
+
+    static func tools(_ definitions: [[String: Any]]) -> [[String: Any]] {
+        definitions.compactMap { definition in
+            guard let function = definition["function"] as? Object,
+                  let name = function["name"], let schema = function["parameters"] else { return nil }
+            return ["name": name, "description": function["description"] ?? "", "input_schema": schema]
+        }
+    }
+
+    static func encode(_ messages: [[String: Any]]) throws -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        for message in messages {
+            let role = message["role"] as? String
+            var blocks: [Object] = []
+            if role == "tool", let id = message["tool_call_id"], let content = message["content"] {
+                blocks.append(["type": "tool_result", "tool_use_id": id, "content": content])
+            } else if role == "assistant" || role == "user" {
+                if let text = message["content"] as? String, !text.isEmpty {
+                    blocks.append(["type": "text", "text": text])
+                }
+                for call in message["tool_calls"] as? [Object] ?? [] {
+                    guard let id = call["id"], let fn = call["function"] as? Object,
+                          let name = fn["name"], let raw = fn["arguments"] as? String else { throw invalid }
+                    let input = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? Object
+                    guard let input else { throw invalid }
+                    blocks.append(["type": "tool_use", "id": id, "name": name, "input": input])
+                }
+            }
+            guard !blocks.isEmpty else { continue }
+            let wireRole = role == "assistant" ? "assistant" : "user"
+            if let last = result.indices.last, result[last]["role"] as? String == wireRole,
+               let prior = result[last]["content"] as? [Object] {
+                result[last]["content"] = prior + blocks
+            } else {
+                result.append(["role": wireRole, "content": blocks])
+            }
+        }
+        return result
+    }
+
+    static func completion(_ payload: [String: Any], status: Int) throws -> AgentCompletion {
+        guard let blocks = payload["content"] as? [Object], let stop = payload["stop_reason"] as? String else {
+            throw invalid
+        }
+        let text = blocks.filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }.joined()
+        let calls = try blocks.filter { $0["type"] as? String == "tool_use" }.map { block -> AgentToolCall in
+            guard stop == "tool_use", let id = block["id"] as? String, !id.isEmpty,
+                  let name = block["name"] as? String, !name.isEmpty, let input = block["input"] as? Object else {
+                throw invalid
+            }
+            let data = try JSONSerialization.data(withJSONObject: input)
+            return AgentToolCall(id: id, name: name, arguments: String(decoding: data, as: UTF8.self))
+        }
+        guard !text.isEmpty || !calls.isEmpty else { throw invalid }
+        return AgentCompletion(content: text.isEmpty ? nil : text, toolCalls: calls,
+                               httpStatus: status, requestID: payload["id"] as? String)
+    }
+
+    static func read(_ bytes: URLSession.AsyncBytes, status: Int,
+                     onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
+        var blocks: [Int: Object] = [:]
+        var arguments: [Int: String] = [:]
+        var ended = Set<Int>()
+        var stop: String?
+        var id: String?
+        for try await line in bytes.lines {
+            guard let raw = ModelSSE.payload(line) else { continue }
+            let event = try ModelSSE.object(raw)
+            let index = event["index"] as? Int ?? -1
+            switch event["type"] as? String {
+            case "message_start":
+                id = (event["message"] as? Object)?["id"] as? String
+            case "content_block_start":
+                guard index >= 0, blocks[index] == nil, let block = event["content_block"] as? Object else { throw invalid }
+                blocks[index] = block
+                if block["type"] as? String == "tool_use", let name = block["name"] as? String { onTool(index, name) }
+                if block["type"] as? String == "text", let text = block["text"] as? String, !text.isEmpty { onDelta(text) }
+            case "content_block_delta":
+                guard var block = blocks[index], !ended.contains(index), let delta = event["delta"] as? Object else { throw invalid }
+                if delta["type"] as? String == "text_delta", let text = delta["text"] as? String {
+                    block["text"] = (block["text"] as? String ?? "") + text
+                    blocks[index] = block
+                    onDelta(text)
+                } else if delta["type"] as? String == "input_json_delta", let json = delta["partial_json"] as? String {
+                    arguments[index, default: ""] += json
+                    guard arguments[index, default: ""].utf8.count <= 131_072 else { throw invalid }
+                }
+            case "content_block_stop":
+                guard var block = blocks[index], ended.insert(index).inserted else { throw invalid }
+                if let json = arguments[index], !json.isEmpty {
+                    guard let input = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? Object else { throw invalid }
+                    block["input"] = input
+                    blocks[index] = block
+                }
+            case "message_delta":
+                stop = (event["delta"] as? Object)?["stop_reason"] as? String
+            case "message_stop":
+                guard ended.count == blocks.count, let stop else { throw invalid }
+                return try completion(["content": blocks.keys.sorted().compactMap { blocks[$0] },
+                                       "stop_reason": stop, "id": id as Any? ?? NSNull()], status: status)
+            case "error": throw invalid
+            default: break
+            }
+        }
+        throw invalid
     }
 }
