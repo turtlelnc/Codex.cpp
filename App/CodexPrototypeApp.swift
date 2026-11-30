@@ -153,6 +153,29 @@ struct CodexPrototypeApp: App {
             return folder
         } catch { return nil }
     }
+    private func configureSharedAgentFixture(folder: URL, defaults: UserDefaults) {
+        guard ProcessInfo.processInfo.arguments.contains("--test-shared-agent") else { return }
+        let testModel = ProcessInfo.processInfo.arguments.contains("--test-deepseek-tool-turn")
+            ? "deepseek-flash" : "fixture-chat"
+        let provider = LocalProviderRecord(id: "shared-fixture", name: "Fixture",
+                                           base: "http://127.0.0.1:18882", models: [testModel])
+        try? LocalProviderStore.save(LocalProviderRegistry(providers: [provider], active: provider.id), defaults)
+        defaults.set(testModel, forKey: "localModelID")
+        if ProcessInfo.processInfo.arguments.contains("--test-render-view"),
+           let resource = Bundle.main.url(forResource: "file-statistics", withExtension: "json"),
+           let data = try? Data(contentsOf: resource), (try? InterfacePlugin.decode(data)) != nil {
+            defaults.set(data, forKey: InterfacePlugin.storageKey)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--test-plugin-proposal"),
+           let bundle = Bundle.main.url(forResource: "wasm-file-statistics", withExtension: "zip") {
+            try? FileManager.default.copyItem(at: bundle, to: folder.appending(path: "plugin.zip"))
+            if let bytes = try? Data(contentsOf: bundle),
+               let manifest = (try? PluginSourceZIP.contents(in: bytes))?.interface {
+                try? manifest.write(to: folder.appending(path: "interface.json"))
+            }
+        }
+        try? Data("Shared read fixture.".utf8).write(to: folder.appending(path: "sample.txt"), options: .atomic)
+    }
     #endif
 
     var body: some Scene {
@@ -161,7 +184,35 @@ struct CodexPrototypeApp: App {
 
     @ViewBuilder private var launchView: some View {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--test-chat-math") {
+        if ProcessInfo.processInfo.arguments.contains("--test-wasm-interface-package"),
+           let resource = Bundle.main.url(forResource: "wasm-file-statistics", withExtension: "zip"),
+           let bytes = try? Data(contentsOf: resource), let entries = try? PluginSourceZIP.contents(in: bytes),
+           let manifest = entries.interface, let wasm = entries.wasm,
+           let plugin = try? InterfacePlugin.decode(manifest),
+           let defaults = UserDefaults(suiteName: "codex.wasm-interface-test." + UUID().uuidString) {
+            let file = FileManager.default.temporaryDirectory.appending(path: "wasm-interface-sample.txt")
+            let _ = try? Data("A\nB".utf8).write(to: file)
+            NavigationStack {
+                PluginSettingsView(createWithModel: {},
+                                   previewPackage: InterfacePackage(manifest: manifest, plugin: plugin, wasm: wasm),
+                                   previewFile: file)
+            }.defaultAppStorage(defaults)
+        } else if ProcessInfo.processInfo.arguments.contains("--test-plugin-files-slot"),
+           let id = ProcessInfo.processInfo.environment["CODEX_LOCAL_TEST_ID"],
+           let defaults = UserDefaults(suiteName: "codex.plugin-slot-test." + id),
+           let resource = Bundle.main.url(forResource: "file-statistics", withExtension: "json"),
+           let manifest = try? Data(contentsOf: resource) {
+            let _ = defaults.set(manifest, forKey: InterfacePlugin.storageKey)
+            let _ = defaults.set(InterfacePlugin.fingerprint(manifest), forKey: InterfacePlugin.filesOverrideKey)
+            RemoteAgentView().defaultAppStorage(defaults).environment(\.localDefaults, defaults)
+        } else if ProcessInfo.processInfo.arguments.contains("--test-interface-plugin"),
+           let resource = Bundle.main.url(forResource: "file-statistics", withExtension: "json"),
+           let data = try? Data(contentsOf: resource),
+           let plugin = try? InterfacePlugin.decode(data) {
+            let file = FileManager.default.temporaryDirectory.appending(path: "interface-plugin-sample.txt")
+            let _ = try? Data("A\nB".utf8).write(to: file)
+            NavigationStack { InterfacePluginView(plugin: plugin, initialFile: file) }
+        } else if ProcessInfo.processInfo.arguments.contains("--test-chat-math") {
             GeometryReader { viewport in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
@@ -185,6 +236,7 @@ struct CodexPrototypeApp: App {
             }.background(WorkspaceDesign.paper)
         } else if let folder = localFixtureFolder {
             let suite = UserDefaults(suiteName: "codex.local-test." + folder.lastPathComponent) ?? .standard
+            let _ = configureSharedAgentFixture(folder: folder, defaults: suite)
             LocalAgentView(folder: folder)
                 .defaultAppStorage(suite)
                 .environment(\.localDefaults, suite)

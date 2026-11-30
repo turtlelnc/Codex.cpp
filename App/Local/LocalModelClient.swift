@@ -1,8 +1,13 @@
 import Foundation
 
 protocol LocalModelTransport {
+    var reasoningScope: String? { get }
     @MainActor func complete(messages: [[String: Any]], tools: [[String: Any]],
                              onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion
+}
+
+extension LocalModelTransport {
+    var reasoningScope: String? { nil }
 }
 
 struct AgentToolCall: Codable {
@@ -16,6 +21,7 @@ struct AgentCompletion {
     let toolCalls: [AgentToolCall]
     let httpStatus: Int
     let requestID: String?
+    var reasoningContent: String? = nil
 }
 
 enum AgentAPIError: LocalizedError {
@@ -53,17 +59,40 @@ final class LocalModelClient: LocalModelTransport {
 
     deinit { session.invalidateAndCancel() }
 
+    var reasoningScope: String? {
+        guard format == .chat, endpoint.host == "api.deepseek.com" || model.hasPrefix("deepseek-") else { return nil }
+        return endpoint.absoluteString + "|" + model
+    }
+
     @MainActor func complete(messages: [[String: Any]], tools: [[String: Any]],
                              onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
+        let scope = reasoningScope
+        let wireMessages = messages.compactMap { item -> [String: Any]? in
+            if item["role"] as? String == "assistant", item["tool_calls"] == nil,
+               (item["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nil
+            }
+            var message = item
+            let source = message.removeValue(forKey: "_reasoning_scope") as? String
+            if scope == nil || source != scope { message.removeValue(forKey: "reasoning_content") }
+            return message
+        }
         var body: [String: Any] = [
             "model": model,
-            "messages": messages,
-            "max_tokens": 4096,
+            "messages": wireMessages,
+            "max_tokens": scope == nil ? 4096 : 16_384,
             "stream": true,
         ]
         if !tools.isEmpty {
             body["tools"] = tools
-            body["tool_choice"] = "auto"
+            if scope == nil { body["tool_choice"] = "auto" }
+        }
+        // Earlier versions saved tool exchanges without DeepSeek's required
+        // reasoning field. Keep those histories usable in non-thinking mode.
+        if scope != nil, wireMessages.contains(where: {
+            $0["role"] as? String == "assistant" && $0["tool_calls"] != nil && $0["reasoning_content"] == nil
+        }) {
+            body["thinking"] = ["type": "disabled"]
         }
         if format == .anthropic {
             body.removeValue(forKey: "tool_choice")
@@ -87,7 +116,13 @@ final class LocalModelClient: LocalModelTransport {
                 throw AgentAPIError.invalidResponse("non-HTTP response")
             }
             guard (200..<300).contains(http.statusCode) else {
-                throw AgentAPIError.http(status: http.statusCode, detail: "The model request failed.")
+                var data = Data()
+                for try await byte in bytes {
+                    guard data.count < 8192 else { break }
+                    data.append(byte)
+                }
+                let detail = Self.safeHTTPError(data)
+                throw AgentAPIError.http(status: http.statusCode, detail: detail)
             }
             if http.mimeType?.lowercased() == "text/event-stream" {
                 if format == .anthropic {
@@ -112,13 +147,29 @@ final class LocalModelClient: LocalModelTransport {
         }
     }
 
+    private static func safeHTTPError(_ data: Data) -> String {
+        let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let error = response?["error"] as? [String: Any]
+        let message = (error?["message"] as? String ?? "").lowercased()
+        if message.contains("reasoning_content") {
+            return "The provider rejected missing or incompatible reasoning history."
+        }
+        if message.contains("tool_call_id") || message.contains("tool call id") {
+            return "The provider rejected the tool call/result history."
+        }
+        if message.contains("context") && (message.contains("length") || message.contains("maximum")) {
+            return "The provider rejected the conversation because it exceeds its context limit."
+        }
+        return "The provider rejected the request."
+    }
+
     private static func parseResponse(_ responseData: Data, status: Int) throws -> AgentCompletion {
         guard let root = try? JSONSerialization.jsonObject(with: responseData) as? [String: Any] else {
             throw AgentAPIError.invalidResponse("response is not a JSON object")
         }
         if root["error"] != nil { throw AgentAPIError.invalidResponse("The provider returned an error.") }
         guard let choices = root["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any] else {
+              let choice = choices.first, let message = choice["message"] as? [String: Any] else {
             throw AgentAPIError.invalidResponse("missing choices[0].message")
         }
         let content = message["content"] as? String
@@ -132,11 +183,14 @@ final class LocalModelClient: LocalModelTransport {
                 calls.append(AgentToolCall(id: id, name: name, arguments: arguments))
             }
         }
+        try validateChatCompletion(finish: choice["finish_reason"] as? String, content: content,
+                                   hasTools: !calls.isEmpty, streamed: false)
         return AgentCompletion(
             content: content,
             toolCalls: calls,
             httpStatus: status,
-            requestID: root["id"] as? String
+            requestID: root["id"] as? String,
+            reasoningContent: message["reasoning_content"] as? String
         )
     }
 
@@ -149,6 +203,7 @@ final class LocalModelClient: LocalModelTransport {
     private static func readStream(_ bytes: URLSession.AsyncBytes, status: Int,
                                    onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
         var text = ""
+        var reasoning: String?
         var calls: [Int: PartialCall] = [:]
         var finish: String?
         var id: String?
@@ -161,6 +216,10 @@ final class LocalModelClient: LocalModelTransport {
             guard let choice = (event["choices"] as? [[String: Any]])?.first else { continue }
             if let reason = choice["finish_reason"] as? String { finish = reason }
             guard let delta = choice["delta"] as? [String: Any] else { continue }
+            if let part = delta["reasoning_content"] as? String {
+                if reasoning == nil { reasoning = "" }
+                reasoning?.append(part)
+            }
             if let part = delta["content"] as? String, !part.isEmpty {
                 text += part
                 onDelta(part)
@@ -179,9 +238,7 @@ final class LocalModelClient: LocalModelTransport {
                 }
             }
         }
-        guard let finish, calls.isEmpty || finish == "tool_calls" else {
-            throw AgentAPIError.invalidResponse("The stream ended before the turn completed.")
-        }
+        try validateChatCompletion(finish: finish, content: text, hasTools: !calls.isEmpty, streamed: true)
         let tools = try calls.keys.sorted().map { index -> AgentToolCall in
             guard let call = calls[index], !call.id.isEmpty, !call.name.isEmpty else {
                 throw AgentAPIError.invalidResponse("incomplete streamed tool call")
@@ -189,7 +246,26 @@ final class LocalModelClient: LocalModelTransport {
             return AgentToolCall(id: call.id, name: call.name, arguments: call.arguments)
         }
         return AgentCompletion(content: text.isEmpty ? nil : text, toolCalls: tools,
-                               httpStatus: status, requestID: id)
+                               httpStatus: status, requestID: id, reasoningContent: reasoning)
+    }
+
+    private static func validateChatCompletion(finish: String?, content: String?, hasTools: Bool,
+                                               streamed: Bool) throws {
+        switch finish {
+        case "length":
+            throw AgentAPIError.invalidResponse("The model reached its output limit before completing the reply.")
+        case "content_filter":
+            throw AgentAPIError.invalidResponse("The provider filtered the reply.")
+        case "tool_calls" where hasTools, "stop" where !hasTools:
+            break
+        case nil where !streamed:
+            break
+        default:
+            throw AgentAPIError.invalidResponse("The provider did not finish a valid reply.")
+        }
+        if !hasTools && (content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw AgentAPIError.invalidResponse("The model ended the turn without a reply or tool call.")
+        }
     }
 
     private func redacted(_ text: String) -> String {

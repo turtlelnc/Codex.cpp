@@ -22,6 +22,46 @@ final class CodexRemoteUITests: XCTestCase {
     }
 
     @MainActor
+    func testWorkspaceFilesPluginCanRestoreBuiltInBrowser() throws {
+        let app = try signIn(project: "alpha", credentials: [
+            "address": "http://127.0.0.1:18873", "username": "fixture", "token": "fixture-token"
+        ], testingFilesPlugin: true)
+        app.buttons["project-alpha"].coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.5)).tap()
+        let actions = app.buttons["Workspace actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 15))
+        actions.tap()
+        app.buttons["Browse files"].tap()
+
+        let restore = app.buttons["restore-workspace-files"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["选择文件"].exists)
+        XCTAssertFalse(app.textFields["Find a file"].exists)
+        restore.tap()
+        XCTAssertTrue(app.textFields["Find a file"].waitForExistence(timeout: 15))
+        XCTAssertFalse(restore.exists)
+        app.buttons["Changes"].tap()
+        app.buttons["Files"].tap()
+        XCTAssertTrue(app.textFields["Find a file"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testRemoteComposerListsAvailablePluginAndAttachesIt() throws {
+        let app = try signIn(project: "alpha", credentials: [
+            "address": "http://127.0.0.1:18873", "username": "fixture", "token": "fixture-token"
+        ])
+        app.buttons["project-alpha"].coordinate(withNormalizedOffset: CGVector(dx: 0.26, dy: 0.5)).tap()
+        let input = app.descendants(matching: .any).matching(identifier: "task-draft").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        input.tap()
+        input.typeText("@fix")
+        let plugin = app.buttons["composer-choice-@fixture-notes"]
+        XCTAssertTrue(plugin.waitForExistence(timeout: 10))
+        plugin.tap()
+        XCTAssertEqual(input.value as? String, "@fixture-notes ")
+        XCTAssertEqual(app.staticTexts["selected-plugin"].label, "@fixture-notes")
+    }
+
+    @MainActor
     func testDeviceLoginCancellationAndPluginDraft() throws {
         let app = try signIn(project: "alpha", credentials: [
             "address": "http://127.0.0.1:18873", "username": "fixture", "token": "fixture-token"
@@ -169,7 +209,8 @@ final class CodexRemoteUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIn(project name: String, credentials: [String: String]? = nil) throws -> XCUIApplication {
+    private func signIn(project name: String, credentials: [String: String]? = nil,
+                        testingFilesPlugin: Bool = false) throws -> XCUIApplication {
         let credentialPath = ProcessInfo.processInfo.environment["CODEX_TEST_CONNECTION"] ??
             "/tmp/codex-ios-simulator-connection.json"
         let values = try credentials ?? JSONDecoder().decode(
@@ -182,6 +223,10 @@ final class CodexRemoteUITests: XCTestCase {
             "CODEX_TEST_USERNAME": values["username"] ?? "",
             "CODEX_TEST_TOKEN": values["token"] ?? ""
         ]
+        if testingFilesPlugin {
+            app.launchArguments.append("--test-plugin-files-slot")
+            app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        }
         app.launch()
         let acknowledge = app.buttons["acknowledge-project-notice"]
         if acknowledge.waitForExistence(timeout: 3) {

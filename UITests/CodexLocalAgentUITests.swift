@@ -2,6 +2,178 @@ import XCTest
 
 final class CodexLocalAgentUITests: XCTestCase {
     @MainActor
+    func testPackPluginAndReviewBeforeEnabling() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent", "--test-shared-agent", "--test-plugin-proposal"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+        let input = app.descendants(matching: .any).matching(identifier: "local-agent-draft").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        input.tap()
+        input.typeText("Pack and propose the plugin.")
+        app.buttons["Send"].tap()
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 15))
+        allow.tap()
+        let enable = app.buttons["启用插件"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 15))
+        enable.tap()
+        XCTAssertTrue(app.staticTexts["Pack and enable verified."].waitForExistence(timeout: 15))
+    }
+
+    @MainActor
+    func testModelPluginProposalRequiresExplicitDecision() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent", "--test-shared-agent", "--test-plugin-proposal"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+        let input = app.descendants(matching: .any).matching(identifier: "local-agent-draft").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        for (prompt, decision) in [("Propose plugin to deny.", "拒绝"), ("Propose plugin to enable.", "启用插件")] {
+            input.tap()
+            input.typeText(prompt)
+            app.buttons["Send"].tap()
+            XCTAssertTrue(app.staticTexts["启用插件？"].waitForExistence(timeout: 15))
+            app.buttons[decision].tap()
+            XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 15))
+        }
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Plugin decision verified.").count, 2)
+        input.tap()
+        input.typeText("@wasm")
+        XCTAssertTrue(app.buttons["composer-choice-@wasm-file-statistics"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testDeepSeekContinuesAfterTwoToolsAndReportsOutputLimit() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent", "--test-shared-agent", "--test-deepseek-tool-turn"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+        let input = app.descendants(matching: .any).matching(identifier: "local-agent-draft").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        for prompt in ["DeepSeek two tools success", "DeepSeek two tools truncate"] {
+            input.tap()
+            input.typeText(prompt)
+            app.buttons["Send"].tap()
+            for _ in 0..<2 {
+                let allow = app.buttons["Allow once"]
+                XCTAssertTrue(allow.waitForExistence(timeout: 15), app.debugDescription)
+                allow.tap()
+            }
+            let expected = prompt.hasSuffix("success") ? "Completed after both tools."
+                : "invalid model response: The model reached its output limit before completing the reply."
+            XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 15), app.debugDescription)
+        }
+    }
+
+    @MainActor
+    func testWasmInterfacePackageRunsBeforeEnable() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-wasm-interface-package"]
+        app.launch()
+        let preview = app.buttons["预览并试用 Wasm 文件统计"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        preview.tap()
+        let enable = app.buttons["启用插件"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 15))
+        XCTAssertFalse(enable.isEnabled)
+        let rows = app.descendants(matching: .any)
+        let lines = rows.matching(identifier: "interface-stat-lines").firstMatch
+        XCTAssertFalse(lines.exists)
+        app.buttons["授权读取并计算"].tap()
+        XCTAssertTrue(lines.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(lines.value as? String, "2")
+        XCTAssertTrue(enable.isEnabled)
+        app.buttons["重新计算"].tap()
+        XCTAssertEqual(lines.value as? String, "2")
+        enable.tap()
+        let remove = app.buttons["移除界面插件"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Wasm 文件统计"].exists)
+        remove.tap()
+        XCTAssertFalse(app.buttons["Wasm 文件统计"].exists)
+    }
+
+    @MainActor
+    func testLocalComposerShowsCommandsAndInsertsPluginMention() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent", "--test-shared-agent", "--test-render-view"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+        let input = app.descendants(matching: .any).matching(identifier: "local-agent-draft").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        input.tap()
+        input.typeText("/")
+        XCTAssertTrue(app.buttons["composer-choice-/model"].waitForExistence(timeout: 10))
+        app.buttons["composer-choice-/history"].tap()
+        XCTAssertTrue(app.buttons["New chat"].waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
+        input.tap()
+        input.typeText("Use @file")
+        let plugin = app.buttons["composer-choice-@file-statistics"]
+        XCTAssertTrue(plugin.waitForExistence(timeout: 10))
+        plugin.tap()
+        XCTAssertEqual(input.value as? String, "Use @file-statistics ")
+        input.typeText("please")
+        XCTAssertEqual(input.value as? String, "Use @file-statistics please")
+    }
+
+    @MainActor
+    func testInterfacePluginStatisticsAndRecount() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-interface-plugin"]
+        app.launch()
+        let allow = app.buttons["授权读取并计算"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 15))
+        let bytes = app.descendants(matching: .any).matching(identifier: "interface-stat-bytes").firstMatch
+        let lines = app.descendants(matching: .any).matching(identifier: "interface-stat-lines").firstMatch
+        XCTAssertFalse(bytes.exists)
+        allow.tap()
+        XCTAssertTrue(bytes.waitForExistence(timeout: 10))
+        XCTAssertEqual(bytes.value as? String, "3")
+        XCTAssertEqual(lines.value as? String, "2")
+        app.buttons["重新计算"].tap()
+        XCTAssertEqual(bytes.value as? String, "3")
+        XCTAssertEqual(lines.value as? String, "2")
+    }
+
+    @MainActor
+    func testModelOpensInstalledInterfacePluginInChat() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent", "--test-shared-agent", "--test-render-view"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+        let draft = app.descendants(matching: .any).matching(identifier: "local-agent-draft").firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
+        draft.tap()
+        draft.typeText("Show the local file statistics panel.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["The file statistics panel is ready."].waitForExistence(timeout: 15))
+        app.buttons["文件统计"].tap()
+
+        let allow = app.buttons["授权读取并计算"]
+        let bytes = app.descendants(matching: .any).matching(identifier: "interface-stat-bytes").firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        XCTAssertFalse(bytes.exists)
+        allow.tap()
+        XCTAssertTrue(bytes.waitForExistence(timeout: 10))
+        XCTAssertEqual(bytes.value as? String, "20")
+        app.buttons["重新计算"].tap()
+        app.buttons["完成"].tap()
+
+        draft.tap()
+        draft.typeText("Try an uninstalled interface plugin.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Unknown interface plugin rejected."].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons.matching(identifier: "文件统计").count, 1)
+    }
+
+    @MainActor
     func testChatRendersBundledMathMarkdown() {
         let app = XCUIApplication()
         app.launchArguments = ["--test-chat-math"]
@@ -13,6 +185,45 @@ final class CodexLocalAgentUITests: XCTestCase {
         screenshot.name = "Chat layout with formulas"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+    }
+
+    @MainActor
+    func testSharedAgentFileReadApprovalAndResult() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-local-agent", "--test-shared-agent"]
+        app.launchEnvironment["CODEX_LOCAL_TEST_ID"] = UUID().uuidString
+        app.launch()
+        let draft = app.descendants(matching: .any).matching(identifier: "local-agent-draft").firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
+        draft.tap()
+        draft.typeText("Shared Core iPad read.")
+        app.buttons["Send"].tap()
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 20))
+        allow.tap()
+        XCTAssertTrue(app.staticTexts["Shared read round trip verified."].waitForExistence(timeout: 15))
+
+        draft.tap()
+        draft.typeText("Deny reading hello.cpp.")
+        app.buttons["Send"].tap()
+        let deny = app.buttons["Deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 15))
+        deny.tap()
+        XCTAssertTrue(app.staticTexts["Read denial verified."].waitForExistence(timeout: 15))
+
+        draft.tap()
+        draft.typeText("Cancel an approved-read prompt.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(allow.waitForExistence(timeout: 15))
+        app.buttons["Stop"].tap()
+        XCTAssertTrue(app.staticTexts["Completed file changes are kept."].waitForExistence(timeout: 15))
+        XCTAssertFalse(allow.exists)
+        draft.tap()
+        draft.typeText("Check the cancelled read.")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts["Cancelled read stayed out of tool history."].waitForExistence(timeout: 15))
+
     }
 
     @MainActor
@@ -131,7 +342,7 @@ final class CodexLocalAgentUITests: XCTestCase {
         let plugins = app.buttons["插件管理"]
         XCTAssertTrue(plugins.waitForExistence(timeout: 10))
         plugins.tap()
-        XCTAssertTrue(app.buttons["打开 .zip"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["导入插件"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["使用模型制作"].exists)
         XCTAssertFalse(app.buttons["离线实验台"].exists)
         XCTAssertFalse(app.buttons["打开制作工作台"].exists)

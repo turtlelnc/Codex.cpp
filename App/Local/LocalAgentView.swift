@@ -8,6 +8,7 @@ private final class LocalAgentModel: ObservableObject {
         var id = UUID()
         let title: String
         let text: String
+        var pluginID: String? = nil
     }
 
     struct Session: Codable, Identifiable {
@@ -108,7 +109,7 @@ private final class LocalAgentModel: ObservableObject {
         }
     }
 
-    func send(_ text: String, client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission) {
+    func send(_ text: String, client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission, plugin: InterfacePlugin?, defaults: UserDefaults) {
         guard !running else { return }
         let interrupted = interruptedAt.map { Array(items.dropFirst($0)) } ?? []
         if interruptedAt == nil { interruptedAt = items.count }
@@ -128,7 +129,7 @@ private final class LocalAgentModel: ObservableObject {
                 task = nil
             }
             do {
-                try await run(text, interrupted: interrupted, client: client, maxSteps: maxSteps, permission: permission)
+                try await run(text, interrupted: interrupted, client: client, maxSteps: maxSteps, permission: permission, plugin: plugin, defaults: defaults)
             } catch {
                 if !streaming.isEmpty { items.append(Item(id: streamID, title: "Agent", text: streaming)) }
                 if Task.isCancelled || error is CancellationError {
@@ -149,7 +150,7 @@ private final class LocalAgentModel: ObservableObject {
         approval = nil
     }
 
-    private func run(_ text: String, interrupted: [Item], client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission) async throws {
+    private func run(_ text: String, interrupted: [Item], client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission, plugin: InterfacePlugin?, defaults: UserDefaults) async throws {
         let system = ["role": "system", "content": """
         You are an on-device coding assistant in a user-selected workspace. Use relative file paths.
         Build C++17 using build_cpp with explicit source files and any headers, then run the resulting
@@ -176,17 +177,24 @@ private final class LocalAgentModel: ObservableObject {
             """
         }
         conversation.append(["role": "user", "content": prompt])
-        let tools = definitions.filter {
-            permission.allowsWorkspaceWrites || ($0["function"] as? [String: Any])?["name"] as? String != "write_file"
+        var tools = definitions.filter {
+            let name = ($0["function"] as? [String: Any])?["name"] as? String
+            return permission.allowsWorkspaceWrites || (name != "write_file" && name != "pack_plugin")
         }
-        var remainingSteps = maxSteps
+        if let plugin {
+            tools.append(function("render_view",
+                                  "Offer the installed file statistics panel in chat. The user chooses and authorizes a file in the panel. This tool never reads files.",
+                                  ["plugin_id": ["type": "string", "enum": [plugin.id]]], ["plugin_id"]))
+        }
+        tools.append(function("propose_plugin_import",
+                              "Offer a local workspace ZIP plugin to the user for explicit review and enablement. The package must already exist. Never assume the user has enabled it.",
+                              ["path": ["type": "string"]], ["path"]))
+        let turn = SharedAgentTurn(maxSteps: maxSteps.map { NSNumber(value: $0) })
+        defer { if Task.isCancelled { turn.cancel() } }
         while true {
             try Task.checkCancellation()
-            if let maxSteps, let remaining = remainingSteps {
-                guard remaining > 0 else {
-                    throw ToolError.message("The task reached its \(maxSteps)-step limit.")
-                }
-                remainingSteps = remaining - 1
+            guard turn.beginModel() != 0 else {
+                throw ToolError.message("The task reached its \(maxSteps ?? 0)-step limit.")
             }
             streamID = UUID()
             lastCheckpoint = .distantPast
@@ -208,13 +216,23 @@ private final class LocalAgentModel: ObservableObject {
                 self.liveTools[index] = name
             })
             try Task.checkCancellation()
+            guard turn.accept(callIDs: response.toolCalls.map(\.id), limit: 8) else {
+                throw ToolError.message("The model returned invalid, duplicate, or too many tool calls.")
+            }
             let content = response.content ?? streaming
+            if response.toolCalls.isEmpty && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw ToolError.message("The model ended the turn without a reply or tool call.")
+            }
             streaming = ""
             if !content.isEmpty {
                 items.append(Item(id: streamID, title: "Agent", text: content))
                 save()
             }
             var reply: [String: Any] = ["role": "assistant", "content": content.isEmpty ? NSNull() as Any : content]
+            if let scope = client.reasoningScope, let reasoning = response.reasoningContent {
+                reply["reasoning_content"] = reasoning
+                reply["_reasoning_scope"] = scope
+            }
             liveTools = [:]
             if response.toolCalls.isEmpty {
                 interruptedAt = nil
@@ -223,43 +241,98 @@ private final class LocalAgentModel: ObservableObject {
                 history = history.count + turn.count > 72 ? turn : history + turn
                 return
             }
-            guard response.toolCalls.count <= 8, Set(response.toolCalls.map(\.id)).count == response.toolCalls.count else {
-                throw ToolError.message("The model returned too many or duplicate tool calls.")
-            }
             reply["tool_calls"] = response.toolCalls.map {
                 ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.arguments]]
             }
             conversation.append(reply)
-            for call in response.toolCalls {
+            while let index = turn.beginTool() {
                 try Task.checkCancellation()
+                let call = response.toolCalls[index.intValue]
                 activeTool = call.name
-                let result: String
-                if !permission.allowsWorkspaceWrites && call.name == "write_file" {
-                    result = "Denied: this conversation is read only."
+                let requestsInstall = call.name == "propose_plugin_import"
+                var candidate: InterfacePackage?
+                var previewText = call.arguments
+                var policyDenial: String?
+                if !permission.allowsWorkspaceWrites && (call.name == "write_file" || call.name == "pack_plugin") {
+                    policyDenial = "Denied: this conversation is read only."
                 } else if call.arguments.utf8.count > 131_072 {
-                    result = "Error: tool arguments exceed 128 KiB."
+                    policyDenial = "Error: tool arguments exceed 128 KiB."
                 } else {
-                    let allowed: Bool
-                    if permission == .full {
-                        allowed = true
-                    } else {
-                        let preview = Item(title: call.name, text: call.arguments)
-                        allowed = await withCheckedContinuation { continuation in
-                            decision = continuation
-                            approval = preview
+                    policyDenial = nil
+                }
+                if requestsInstall && policyDenial == nil {
+                    do {
+                        let request = try JSONDecoder().decode([String: String].self, from: Data(call.arguments.utf8))
+                        guard request.count == 1, let path = request["path"],
+                              path.lowercased().hasSuffix(".zip") else {
+                            throw ToolError.message("A workspace-relative ZIP path is required.")
                         }
+                        let entries = try workspace.access {
+                            try PluginSourceZIP.contents(in: workspace.read(workspace.file(path), limit: 2_097_152))
+                        }
+                        guard let manifest = entries.interface else {
+                            throw ToolError.message("The ZIP is missing interface.json.")
+                        }
+                        let parsed = try InterfacePlugin.decode(manifest)
+                        let wasm = entries.wasm ?? Data()
+                        guard parsed.runtime == nil ? entries.wasm == nil : InterfacePlugin.acceptsWasm(wasm) else {
+                            throw ToolError.message("The ZIP contains a missing or unsupported Wasm module.")
+                        }
+                        candidate = InterfacePackage(manifest: manifest, plugin: parsed, wasm: wasm)
+                        previewText = [
+                            parsed.title, path, "Action: " + parsed.action.label,
+                            "File access requires a separate user selection.",
+                            plugin == nil ? "" : "Enabling replaces the current interface plugin."
+                        ].filter { !$0.isEmpty }.joined(separator: "\n")
+                    } catch { policyDenial = "Error: " + error.localizedDescription }
+                }
+                let presentsPanel = call.name == "render_view"
+                let lifecycle = SharedAgentToolCall(callID: call.id,
+                                                    requiresApproval: policyDenial != nil || requestsInstall || (!presentsPanel && permission != .full))
+                if policyDenial != nil {
+                    _ = lifecycle.decide(false)
+                } else if lifecycle.awaitingApproval {
+                    let preview = Item(title: call.name, text: previewText)
+                    let allowed = await withCheckedContinuation { continuation in
+                        decision = continuation
+                        approval = preview
                     }
                     try Task.checkCancellation()
-                    if allowed {
-                        do { result = try await execute(call) }
-                        catch is CancellationError { throw CancellationError() }
-                        catch { result = "Error: " + error.localizedDescription }
-                    } else { result = "Denied by user." }
+                    _ = lifecycle.decide(allowed)
+                }
+                let result: String
+                var pluginID: String?
+                if lifecycle.begin() {
+                    do {
+                        if let candidate {
+                            defaults.set(candidate.wasm, forKey: InterfacePlugin.wasmKey)
+                            defaults.set(candidate.manifest, forKey: InterfacePlugin.storageKey)
+                            result = "User enabled \(candidate.plugin.id). It is available to the next chat request."
+                        } else if presentsPanel {
+                            let request = try JSONDecoder().decode([String: String].self, from: Data(call.arguments.utf8))
+                            guard let plugin, request == ["plugin_id": plugin.id] else {
+                                throw ToolError.message("The requested interface plugin is not installed, or the arguments are invalid.")
+                            }
+                            pluginID = plugin.id
+                            result = "Added the \(plugin.id) panel to chat. No file has been selected or read."
+                        } else {
+                            result = try await execute(call)
+                        }
+                    }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { result = "Error: " + error.localizedDescription }
+                } else {
+                    result = policyDenial ?? "Denied by user."
+                }
+                try Task.checkCancellation()
+                guard let reply = lifecycle.finish(output: result),
+                      let id = reply["tool_call_id"], turn.recordTool(callID: id) else {
+                    throw ToolError.message("Invalid tool call state.")
                 }
                 activeTool = nil
-                items.append(Item(title: call.name, text: result))
+                items.append(Item(title: call.name, text: result, pluginID: pluginID))
                 save()
-                conversation.append(["role": "tool", "tool_call_id": call.id, "content": result])
+                conversation.append(reply)
             }
         }
     }
@@ -294,6 +367,39 @@ private final class LocalAgentModel: ObservableObject {
                 try Data(text.utf8).write(to: url, options: .atomic)
                 return "Saved \(args["path"].display)."
             }
+        case "pack_plugin":
+            let output = args["output"].string ?? ""
+            guard output.lowercased().hasSuffix(".zip") else {
+                throw ToolError.message("The output must be a workspace-relative ZIP path.")
+            }
+            return try workspace.access {
+                let target = try workspace.file(output)
+                let manifest = try workspace.read(workspace.file(args["manifest"].string ?? ""), limit: 16_384)
+                let plugin = try InterfacePlugin.decode(manifest)
+                let source = try args["source"].string.map { path in
+                    let bytes = try workspace.read(workspace.file(path), limit: 65_536)
+                    guard !bytes.isEmpty, let text = String(data: bytes, encoding: .utf8), !text.contains("\0") else {
+                        throw ToolError.message("Plugin source must be nonempty UTF-8 text.")
+                    }
+                    return bytes
+                }
+                var wasm: Data?
+                if plugin.runtime != nil {
+                    guard source == nil else {
+                        throw ToolError.message("Custom Wasm compilation is unavailable. Omit source to package the reviewed file statistics module.")
+                    }
+                    guard let bundle = Bundle.main.url(forResource: "wasm-file-statistics", withExtension: "zip"),
+                          let verified = try PluginSourceZIP.contents(in: Data(contentsOf: bundle)).wasm,
+                          InterfacePlugin.acceptsWasm(verified) else {
+                        throw ToolError.message("The reviewed Wasm module is unavailable.")
+                    }
+                    wasm = verified
+                }
+                let archive = PluginSourceZIP.pack(interface: manifest, source: source, wasm: wasm)
+                _ = try PluginSourceZIP.contents(in: archive)
+                try archive.write(to: target, options: .withoutOverwriting)
+                return "Saved \(output). Use propose_plugin_import to ask the user whether to enable it."
+            }
         case "build_cpp":
             let sources = args["sources"].items.compactMap(\.string)
             let headers = args["headers"].items.compactMap(\.string)
@@ -313,6 +419,7 @@ private final class LocalAgentModel: ObservableObject {
             function("list_dir", "List a workspace directory. Use . for the root.", ["path": string], ["path"]),
             function("read_file", "Read a local UTF-8 file.", ["path": string], ["path"]),
             function("write_file", "Create or replace a local UTF-8 file. Preserve unrelated edits.", ["path": string, "content": string], ["path", "content"]),
+            function("pack_plugin", "Create a ZIP in the workspace from a codex.interface.v1 manifest and optional UTF-8 C++ source. Manifest: format, id, title, action {id: recount, label, operation: file.statistics}, rows [{metric: bytes or lines, label}]. Set runtime to wasm.file-lines.v1 to use the reviewed Wasm module, and omit source for that runtime. Existing output is never overwritten.", ["manifest": string, "source": string, "output": string], ["manifest", "output"]),
             function("build_cpp", "Build an executable from listed C++ sources and local headers.", ["sources": paths, "headers": paths], ["sources", "headers"]),
             function("run_program", "Run the last successfully built WASI program without stdin.", [:], []),
         ]
@@ -330,6 +437,8 @@ struct LocalAgentView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.localDefaults) private var defaults
     @StateObject private var agent: LocalAgentModel
+    @AppStorage(InterfacePlugin.storageKey) private var installedManifest = Data()
+    @State private var openPlugin: InterfacePlugin?
     @AppStorage("localModelID") private var modelID = LocalProvider.defaultModel
     @AppStorage("localAgentMaxSteps") private var maxSteps = 12
     @AppStorage("localAgentUnlimitedSteps") private var unlimitedSteps = false
@@ -348,6 +457,17 @@ struct LocalAgentView: View {
         workspaceTitle = title ?? folder.lastPathComponent
         _draft = State(initialValue: initialDraft)
         _agent = StateObject(wrappedValue: LocalAgentModel(folder: folder))
+    }
+
+    private var installedPlugin: InterfacePlugin? { try? InterfacePlugin.decode(installedManifest) }
+
+    private var interfaceFixtureFile: URL? {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--test-render-view") {
+            return folder.appending(path: "sample.txt")
+        }
+        #endif
+        return nil
     }
 
     private var deviceLabel: String {
@@ -422,6 +542,12 @@ struct LocalAgentView: View {
                 .toolbar { Button("Done") { showHistory = false } }
             }
         }
+        .sheet(item: $openPlugin) { plugin in
+            NavigationStack {
+                InterfacePluginView(plugin: plugin, initialFile: interfaceFixtureFile)
+                    .toolbar { Button("完成") { openPlugin = nil } }
+            }
+        }
         .sheet(isPresented: $showModelPicker) {
             LocalModelPicker()
                 .defaultAppStorage(defaults)
@@ -489,6 +615,14 @@ struct LocalAgentView: View {
     private func rowView(_ row: LocalAgentModel.Item, viewport: CGFloat) -> some View {
         if row.title == "You" || row.title == "Agent" {
             ChatMessage(text: row.text, user: row.title == "You", viewport: viewport)
+        } else if let id = row.pluginID, let plugin = installedPlugin, plugin.id == id {
+            Button {
+                openPlugin = plugin
+            } label: {
+                Label(plugin.title, systemImage: "rectangle.grid.1x2")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(WorkspaceActionStyle())
         } else if row.title == "Stopped" {
             Text(verbatim: row.text).font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
         } else {
@@ -519,13 +653,14 @@ struct LocalAgentView: View {
     }
 
     private func approvalCard(_ approval: LocalAgentModel.Item) -> some View {
-        VStack(alignment: .leading, spacing: 15) {
+        let installsPlugin = approval.title == "propose_plugin_import"
+        return VStack(alignment: .leading, spacing: 15) {
             HStack {
                 WorkspaceIcon(name: "Lock", size: 22)
-                Text("Approve tool operation")
+                Text(installsPlugin ? "启用插件？" : "Approve tool operation")
                     .font(WorkspaceDesign.text(20, weight: .semibold))
             }
-            Text("This task requests permission to execute:").font(WorkspaceDesign.text(14))
+            Text(installsPlugin ? "模型请求导入并启用以下插件。" : "This task requests permission to execute:").font(WorkspaceDesign.text(14))
             Text(approval.title).font(WorkspaceDesign.text(14, weight: .semibold))
             ScrollView {
                 Text(verbatim: approval.text).font(.system(size: 13, design: .monospaced))
@@ -534,11 +669,11 @@ struct LocalAgentView: View {
                 .background(WorkspaceDesign.soft, in: RoundedRectangle(cornerRadius: 8))
             LabeledContent("Workspace", value: folder.lastPathComponent)
             WorkspaceRule()
-            LabeledContent("Permission", value: "Allow once")
+            LabeledContent("Permission", value: installsPlugin ? "启用后持续可用" : "Allow once")
             HStack(spacing: 11) {
-                Button("Deny") { agent.decide(false) }
+                Button(installsPlugin ? "拒绝" : "Deny") { agent.decide(false) }
                     .buttonStyle(WorkspaceActionStyle())
-                Button("Allow once") { agent.decide(true) }
+                Button(installsPlugin ? "启用插件" : "Allow once") { agent.decide(true) }
                     .buttonStyle(WorkspaceActionStyle(prominent: true))
                     .accessibilityIdentifier("local-approve-operation")
             }.disabled(!agent.running)
@@ -572,14 +707,17 @@ struct LocalAgentView: View {
                 Text(error).font(.footnote).foregroundStyle(WorkspaceDesign.red)
             }
             VStack(spacing: 7) {
-                TextField("", text: $draft,
-                          prompt: Text(agent.running ? "The agent is working…" : "Describe the change you want…")
-                              .foregroundStyle(WorkspaceDesign.muted), axis: .vertical)
-                    .lineLimit(2...5).font(WorkspaceDesign.text(15))
-                    .disabled(agent.running)
-                    .focused($composing)
-                    .accessibilityIdentifier("local-agent-draft")
-                    .padding(.top, 5).padding(.bottom, 1)
+                ChatComposerField(text: $draft, focus: $composing,
+                                  prompt: agent.running ? "The agent is working…" : "Describe the change you want…",
+                                  identifier: "local-agent-draft", disabled: agent.running,
+                                  commands: [
+                                      ComposerCommand(name: "/model", detail: "Choose a model") { showModelPicker = true },
+                                      ComposerCommand(name: "/history", detail: "Open chat history") { showHistory = true },
+                                      ComposerCommand(name: "/new", detail: "Start a new chat") { openChat(nil) },
+                                      ComposerCommand(name: "/settings", detail: "Open settings") { showSettings = true }
+                                  ], catalogScope: installedPlugin?.id ?? "", loadPlugins: {
+                                      installedPlugin.map { [ComposerPlugin(id: $0.id, detail: $0.title)] } ?? []
+                                  })
                 WorkspaceRule()
                 HStack(spacing: 13) {
                     Button { showModelPicker = true } label: {
@@ -640,7 +778,7 @@ struct LocalAgentView: View {
                 transport = LocalModelClient(endpoint: endpoint, model: model, key: key, format: provider.format)
             }
             composing = false
-            agent.send(prompt ?? draft, client: transport, maxSteps: unlimitedSteps ? nil : min(512, max(1, maxSteps)), permission: permission)
+            agent.send(prompt ?? draft, client: transport, maxSteps: unlimitedSteps ? nil : min(512, max(1, maxSteps)), permission: permission, plugin: installedPlugin, defaults: defaults)
             if prompt == nil { draft = "" }
         } catch { agent.error = error.localizedDescription }
     }

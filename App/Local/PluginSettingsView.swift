@@ -1,18 +1,33 @@
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct PluginSettingsView: View {
     var serverServices: ConnectedWebSettings? = nil
     let createWithModel: () -> Void
+    private let previewFile: URL?
     @State private var importing = false
     @State private var exporting = false
     @State private var error: String?
     @State private var source: String?
+    @State private var pending: InterfacePackage?
+    @AppStorage(InterfacePlugin.wasmKey) private var enabledWasm = Data()
+    @AppStorage(InterfacePlugin.storageKey) private var installedManifest = Data()
+    @AppStorage(InterfacePlugin.filesOverrideKey) private var filesOverride = ""
+    private var interfacePlugin: InterfacePlugin? { try? InterfacePlugin.decode(installedManifest) }
+
+    init(serverServices: ConnectedWebSettings? = nil, createWithModel: @escaping () -> Void,
+         previewPackage: InterfacePackage? = nil, previewFile: URL? = nil) {
+        self.serverServices = serverServices
+        self.createWithModel = createWithModel
+        self.previewFile = previewFile
+        _pending = State(initialValue: previewPackage)
+    }
 
     var body: some View {
         Form {
             Section {
-                Button("打开 .zip") { importing = true }
+                Button("导入插件") { importing = true }
                 Button("使用模型制作", action: createWithModel)
                 if let source {
                     NavigationLink("查看源码") {
@@ -30,7 +45,40 @@ struct PluginSettingsView: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             } footer: {
-                Text("导入 ZIP 后可以预览和导出 C++ 源码。")
+                Text("ZIP 可包含 C++ 源码及界面清单 interface.json。")
+            }
+            if let pending {
+                Section("待试用") {
+                    NavigationLink("预览并试用 " + pending.plugin.title) {
+                        InterfacePackagePreview(package: pending, initialFile: previewFile) {
+                            enabledWasm = pending.wasm
+                            installedManifest = pending.manifest
+                            self.pending = nil
+                        }
+                    }
+                    Button("取消导入") { self.pending = nil }
+                }
+            }
+            if let interfacePlugin {
+                Section {
+                    NavigationLink(interfacePlugin.title) {
+                        InterfacePluginView(plugin: interfacePlugin)
+                    }
+                    Toggle("替换工作区文件页", isOn: Binding(
+                        get: { filesOverride == InterfacePlugin.fingerprint(installedManifest) },
+                        set: { filesOverride = $0 ? InterfacePlugin.fingerprint(installedManifest) : "" }
+                    ))
+                    .accessibilityIdentifier("replace-workspace-files")
+                    Button("移除界面插件", role: .destructive) {
+                        filesOverride = ""
+                        installedManifest = Data()
+                        enabledWasm = Data()
+                    }
+                } header: {
+                    Text("插件界面")
+                } footer: {
+                    Text("此设置仅影响本机显示。插件只能读取你在面板中选择并授权的文件。")
+                }
             }
             if let serverServices {
                 Section("服务器") {
@@ -39,14 +87,52 @@ struct PluginSettingsView: View {
             }
         }
         .navigationTitle("插件")
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.zip]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.zip, .json]) { result in
             do {
                 let url = try result.get()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let data = try LocalWorkspace(root: url.deletingLastPathComponent()).read(url, limit: 2_097_152)
-                do { source = try PluginSourceZIP.source(in: data) }
-                catch { throw ToolError.message("请选择包含一份 UTF-8 C++ 源码的有效 ZIP，源码最多 64 KiB。") }
+                let workspace = LocalWorkspace(root: url.deletingLastPathComponent())
+                if url.pathExtension.lowercased() == "json" {
+                    let data = try workspace.read(url, limit: 16_384)
+                    guard try InterfacePlugin.decode(data).runtime == nil else {
+                        throw ToolError.message("Wasm 插件需要 ZIP 中的 plugin.wasm。")
+                    }
+                    pending = nil
+                    enabledWasm = Data()
+                    installedManifest = data
+                } else {
+                    let data = try workspace.read(url, limit: 2_097_152)
+                    let package = try PluginSourceZIP.contents(in: data)
+                    let sourceText: String?
+                    if let bytes = package.source {
+                        guard let text = String(data: bytes, encoding: .utf8), !text.contains("\0") else {
+                            throw ToolError.message("插件源码必须是 UTF-8 文本。")
+                        }
+                        sourceText = text
+                    } else {
+                        sourceText = nil
+                    }
+                    if let manifest = package.interface {
+                        let plugin = try InterfacePlugin.decode(manifest)
+                        if plugin.runtime != nil {
+                            guard let wasm = package.wasm, InterfacePlugin.acceptsWasm(wasm) else {
+                                throw ToolError.message("此试用版仅接受已验证的文件统计模块。")
+                            }
+                            pending = InterfacePackage(manifest: manifest, plugin: plugin, wasm: wasm)
+                        } else {
+                            guard package.wasm == nil else {
+                                throw ToolError.message("界面清单缺少 Wasm 运行方式。")
+                            }
+                            pending = nil
+                            enabledWasm = Data()
+                            installedManifest = manifest
+                        }
+                    } else if package.wasm != nil {
+                        throw ToolError.message("Wasm 插件需要界面清单 interface.json。")
+                    }
+                    source = sourceText
+                }
                 error = nil
             } catch { self.error = error.localizedDescription }
         }
@@ -69,5 +155,161 @@ private struct PluginSourceDocument: FileDocument {
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: Data(source.utf8))
+    }
+}
+
+struct InterfacePackage {
+    let manifest: Data
+    let plugin: InterfacePlugin
+    let wasm: Data
+}
+
+struct InterfacePackagePreview: View {
+    @Environment(\.dismiss) private var dismiss
+    let package: InterfacePackage
+    var initialFile: URL? = nil
+    let enable: () -> Void
+    @State private var tested = false
+
+    var body: some View {
+        InterfacePluginView(plugin: package.plugin, initialFile: initialFile, previewWasm: package.wasm) { tested = true }
+            .toolbar {
+                Button("启用插件") { enable(); dismiss() }.disabled(!tested)
+            }
+    }
+}
+
+struct InterfacePlugin: Decodable, Identifiable {
+    static let storageKey = "installedInterfacePlugin"
+    static let wasmKey = "installedInterfacePluginWasm"
+
+    static func acceptsWasm(_ data: Data) -> Bool {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            == "5aafe5bcb8c1c2a0f72761b623f8b5c6ef50a1f44b3e3045bb1730715d4bafaa"
+    }
+    static let filesOverrideKey = "workspaceFilesInterfacePlugin"
+
+    static func fingerprint(_ manifest: Data) -> String {
+        Data(SHA256.hash(data: manifest)).base64EncodedString()
+    }
+
+
+    struct Action: Decodable {
+        let id: String
+        let label: String
+        let operation: String
+    }
+
+    struct Row: Decodable, Identifiable {
+        enum Metric: String, Decodable { case bytes, lines }
+        let metric: Metric
+        let label: String
+        var id: Metric { metric }
+    }
+
+    let format: String
+    let runtime: String?
+    let id: String
+    let title: String
+    let action: Action
+    let rows: [Row]
+
+    static func decode(_ data: Data) throws -> Self {
+        let plugin = try JSONDecoder().decode(Self.self, from: data)
+        func validLabel(_ label: String) -> Bool { (1...80).contains(label.utf16.count) }
+        guard plugin.format == "codex.interface.v1",
+              plugin.runtime == nil || plugin.runtime == "wasm.file-lines.v1",
+              plugin.id.range(of: #"^[a-z0-9-]{1,64}$"#, options: .regularExpression) != nil,
+              validLabel(plugin.title), plugin.action.id == "recount",
+              plugin.action.operation == "file.statistics", validLabel(plugin.action.label),
+              (1...2).contains(plugin.rows.count),
+              Set(plugin.rows.map(\.metric)).count == plugin.rows.count,
+              plugin.rows.allSatisfy({ validLabel($0.label) }) else {
+            throw ToolError.message("界面插件格式无效或包含不支持的动作。")
+        }
+        return plugin
+    }
+}
+
+struct InterfacePluginView: View {
+    let plugin: InterfacePlugin
+    let previewWasm: Data?
+    let onResult: () -> Void
+    @AppStorage(InterfacePlugin.wasmKey) private var enabledWasm = Data()
+    @State private var choosingFile = false
+    @State private var file: URL?
+    @State private var statistics: [InterfacePlugin.Row.Metric: Int] = [:]
+    @State private var running = false
+    @State private var error: String?
+
+    init(plugin: InterfacePlugin, initialFile: URL? = nil, previewWasm: Data? = nil, onResult: @escaping () -> Void = {}) {
+        self.plugin = plugin
+        self.previewWasm = previewWasm
+        self.onResult = onResult
+        _file = State(initialValue: initialFile)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Button("选择文件") { choosingFile = true }
+                if let file {
+                    Text(verbatim: file.lastPathComponent)
+                    Button(statistics.isEmpty ? "授权读取并计算" : plugin.action.label) {
+                        Task { await compute(file) }
+                    }
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .disabled(running)
+            if !statistics.isEmpty {
+                Section {
+                    ForEach(plugin.rows) { row in
+                        LabeledContent(row.label, value: String(statistics[row.metric, default: 0]))
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(row.label)
+                            .accessibilityValue(String(statistics[row.metric, default: 0]))
+                            .accessibilityIdentifier("interface-stat-\(row.metric.rawValue)")
+                    }
+                }
+            }
+        }
+        .navigationTitle(plugin.title)
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data]) { result in
+            do {
+                file = try result.get()
+                statistics = [:]
+                error = nil
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func compute(_ file: URL) async {
+        guard !running else { return }
+        running = true
+        error = nil
+        defer { running = false }
+        do {
+            let wasm = plugin.runtime == nil ? nil : previewWasm ?? enabledWasm
+            statistics = try await Task.detached {
+                if let wasm, !InterfacePlugin.acceptsWasm(wasm) {
+                    throw ToolError.message("Wasm 模块尚未安装或无法验证。")
+                }
+                let workspace = LocalWorkspace(root: file.deletingLastPathComponent())
+                let scoped = file.startAccessingSecurityScopedResource()
+                defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+                let bytes = try workspace.read(file, limit: wasm == nil ? 1_048_576 : 64)
+                if let wasm {
+                    guard let lines = CoreBridge().countLines(artifact: wasm, input: bytes) else {
+                        throw ToolError.message("Wasm 插件未成功返回行数。")
+                    }
+                    return [.bytes: bytes.count, .lines: lines.intValue]
+                }
+                let lines = bytes.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+                return [.bytes: bytes.count, .lines: lines + (bytes.last.map { $0 == 10 ? 0 : 1 } ?? 0)]
+
+            }.value
+            onResult()
+        } catch { self.error = error.localizedDescription }
     }
 }

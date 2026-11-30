@@ -1,0 +1,7 @@
+{
+  "format": "codex.interface.v1",
+  "id": "file-statistics",
+  "title": "文件统计",
+  "action": {"id": "recount", "label": "重新计算", "operation": "file.statistics"},
+  "rows": [{"metric": "bytes", "label": "字节数"}, {"metric": "lines", "label": "行数"}]
+}

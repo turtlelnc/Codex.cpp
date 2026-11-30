@@ -98,6 +98,8 @@ struct WorkspaceInspector: View {
     let scope: TeamScope
     let initialLog: WorkspaceLogTarget?
     let back: () -> Void
+    @AppStorage(InterfacePlugin.storageKey) private var installedManifest = Data()
+    @AppStorage(InterfacePlugin.filesOverrideKey) private var filesOverride = ""
     @State var tab: WorkspaceTab
     @State private var paths: [String] = []
     @State private var patches: [PatchFile] = []
@@ -120,10 +122,22 @@ struct WorkspaceInspector: View {
         return WorkspaceLogTarget(session: state.session, call: id)
     }
 
+    private var filesPlugin: InterfacePlugin? {
+        guard tab == .files, !filesOverride.isEmpty,
+              filesOverride == InterfacePlugin.fingerprint(installedManifest) else { return nil }
+        return try? InterfacePlugin.decode(installedManifest)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             WorkspaceHeader(title: tab == .changes ? "Changes" : "Workspace",
-                            subtitle: "\(project) · \(scope == .shared ? "Shared" : "Personal")", back: back) { EmptyView() }
+                            subtitle: "\(project) · \(scope == .shared ? "Shared" : "Personal")", back: back) {
+                if filesPlugin != nil {
+                    Button("Restore Files") { filesOverride = "" }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("restore-workspace-files")
+                }
+            }
             HStack(spacing: 28) {
                 ForEach(WorkspaceTab.allCases, id: \.self) { item in
                     Button {
@@ -144,7 +158,15 @@ struct WorkspaceInspector: View {
             }
             .padding(.horizontal, 24)
             WorkspaceRule()
-            if busy && file == nil { ProgressView().frame(maxHeight: .infinity) }
+            if let plugin = filesPlugin {
+                VStack(spacing: 0) {
+                    Text(verbatim: plugin.title)
+                        .font(WorkspaceDesign.heading(22))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24).padding(.top, 14)
+                    InterfacePluginView(plugin: plugin)
+                }
+            } else if busy && file == nil { ProgressView().frame(maxHeight: .infinity) }
             else if let error {
                 VStack(spacing: 12) {
                     Text(error)
@@ -161,8 +183,8 @@ struct WorkspaceInspector: View {
         .background(WorkspaceDesign.paper)
         .foregroundStyle(WorkspaceDesign.ink)
         .task(id: LoadKey(tab: tab, refresh: refreshID, log: tab == .terminal ? target : nil,
-                          outputReady: tab == .terminal && outputReady)) {
-            await load()
+                          outputReady: tab == .terminal && outputReady, pluginFiles: filesPlugin != nil)) {
+            if filesPlugin == nil { await load() }
         }
         .fullScreenCover(item: $file, onDismiss: { refreshID = UUID() }) { item in
             WorkspaceEditor(model: model, path: item.id, project: project)
@@ -175,6 +197,7 @@ struct WorkspaceInspector: View {
         let refresh: UUID
         let log: WorkspaceLogTarget?
         let outputReady: Bool
+        let pluginFiles: Bool
     }
 
     private var outputReady: Bool {

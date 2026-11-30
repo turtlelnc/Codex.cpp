@@ -17,3 +17,44 @@ If the LLVM resource needs restoring, place the verified binary at `Baseline/dep
 (cd Baseline && shasum -a 256 -c LLVM_WASM.sha256)
 cp Baseline/deps/clang-wasm/llvm.wasm WasmInputs/llvm.wasm
 ```
+
+## Shared Agent tool lifecycle
+
+`App/SharedAgent/agent_tool_call.hpp` is the vendored Codex.cpp source at
+`core/agent_tool_call.hpp` from desktop commit
+`601ba0b0afca5940bfc97c5bc87624afbb343587` (Git blob
+`9cdb820cf64704c7444c9faa9eb2275f53b9676a`). Update the implementation in
+Codex.cpp and import the reviewed revision into the standalone iOS project:
+
+```sh
+git -C "$CODEX_CPP_CHECKOUT" show "$CODEX_CPP_REVISION:core/agent_tool_call.hpp" \
+  > App/SharedAgent/agent_tool_call.hpp
+git hash-object App/SharedAgent/agent_tool_call.hpp
+```
+
+The common code gates tool execution and returns one result with its original
+call ID. Desktop and iOS provide their existing approval policy, workspace
+access, and model transport. iOS compiles this code directly into the app
+through `CoreBridge.mm`.
+
+For the read-file round trip, start `python3 Tests/local_model_fixture.py --port 18882`.
+Run `CodexLocalAgentUITests/testSharedAgentFileReadApprovalAndResult` on an iPad
+simulator using the CodexPrototype scheme. The test uses a temporary workspace
+and covers both approval and denial. On desktop, use the `codex-self-test`
+target, or run the CLI against the same fixture with a workspace containing
+`sample.txt` whose exact contents are `Shared read fixture.`:
+
+```sh
+codex-cpp --root "$TEST_WORKSPACE" --provider custom --api chat \
+  --base-url http://127.0.0.1:18882 --model fixture-chat --no-api-key \
+  --json 'Shared Core desktop read.'
+```
+
+`App/SharedAgent/agent_turn.hpp` pins the sequencing code from Codex.cpp commit
+`b4549e1258d764c122e5f4f096b852dbff60ae0c` (Git blob
+`28f0cf7213aa2a08cac6a7fe0b4287cf242195e0`). Import it with the same command
+above, using `core/agent_turn.hpp` and `App/SharedAgent/agent_turn.hpp` as the
+source and destination. The shared turn schedules model steps, rejects invalid
+or duplicate call IDs, and requires a matching result for each pending tool
+before permitting another model request. The iPad test also stops a read while
+approval is pending and checks that its result never enters the next request.

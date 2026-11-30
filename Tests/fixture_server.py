@@ -109,6 +109,10 @@ class Handler(BaseHTTPRequestHandler):
             return {"stopped": True}
         if op == "providers":
             return {"active": "codex", "providers": [{"id": "codex", "name": "Codex", "models": []}]}
+        if op == "files":
+            return {"files": ["README.md", "src/main.cpp"]}
+        if op == "diff":
+            return {"diff": "", "untracked": [], "truncated": False}
         if op == "plugin_catalog":
             return {"plugins": [{"id": "fixture-notes", "description": "Fixture plugin"}]}
         session = SESSIONS[project]

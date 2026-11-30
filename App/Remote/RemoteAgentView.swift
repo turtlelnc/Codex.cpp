@@ -520,12 +520,27 @@ struct RemoteAgentView: View {
                 Text(pending.text).font(.caption).lineLimit(2)
             }
             VStack(spacing: 7) {
-                TextField("", text: Binding(get: { model.draft }, set: model.setDraft),
-                          prompt: Text(active ? "Send a follow-up…" : "Describe the change you want…")
-                              .foregroundStyle(WorkspaceDesign.muted), axis: .vertical)
-                    .focused($composing).lineLimit(2...5).font(WorkspaceDesign.text(15))
-                    .disabled(!model.writable || model.selecting).accessibilityIdentifier("task-draft")
-                    .padding(.top, 5).padding(.bottom, 1)
+                ChatComposerField(text: Binding(get: { model.draft }, set: model.setDraft), focus: $composing,
+                                  prompt: active ? "Send a follow-up…" : "Describe the change you want…",
+                                  identifier: "task-draft", disabled: !model.writable || model.selecting,
+                                  commands: [
+                                      ComposerCommand(name: "/files", detail: "Browse workspace files") { inspector = InspectorRoute(tab: .files) },
+                                      ComposerCommand(name: "/diff", detail: "Review changes") { inspector = InspectorRoute(tab: .changes) },
+                                      ComposerCommand(name: "/tools", detail: "Open tool logs") { inspector = InspectorRoute(tab: .terminal) },
+                                      ComposerCommand(name: "/model", detail: "Choose a model") { showModelPicker = true },
+                                      ComposerCommand(name: "/settings", detail: "Open workspace settings") { showProjectSettings = true }
+                                  ],
+                                  catalogScope: [model.endpoint?.origin ?? "", model.project ?? "",
+                                                 model.scope.rawValue, state.session].joined(separator: "|"),
+                                  loadPlugins: {
+                                      guard model.supportsPluginSelection else { return [] }
+                                      let result = try await model.inspect("plugin_catalog")
+                                      return result["plugins"].items.compactMap { entry in
+                                          guard let id = entry["id"].string,
+                                                id.range(of: #"^[a-z0-9][a-z0-9._-]{0,127}$"#, options: .regularExpression) != nil else { return nil }
+                                          return ComposerPlugin(id: id, detail: entry["description"].string ?? "Use this plugin")
+                                      }
+                                  }, selectPlugin: { model.selectPlugin($0) })
                 WorkspaceRule()
                 HStack(spacing: 13) {
                     Menu {
