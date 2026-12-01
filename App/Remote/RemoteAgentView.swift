@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct RemoteAgentView: View {
@@ -15,6 +16,7 @@ struct RemoteAgentView: View {
     @State private var showProjectSettings = false
     @State private var showSettings = false
     @State private var showReasoning = false
+    @State private var showPermissions = false
     @State private var showModelPicker = false
     @State private var showFolders = false
     @AppStorage("codex-local-folder-bookmarks") private var folderBookmarks = Data()
@@ -84,6 +86,23 @@ struct RemoteAgentView: View {
         }
         .sheet(isPresented: $showProjectSettings) {
             if let project = model.project { ProjectSettingsView(model: model, project: project) }
+        }
+        .sheet(isPresented: $showPermissions) {
+            NavigationStack {
+                List([ChatPermission.readonly, .workspace], id: \.self) { choice in
+                    Button {
+                        choosePermission(choice)
+                        showPermissions = false
+                    } label: {
+                        Label(choice.title, systemImage: choice.symbol)
+                    }
+                    .accessibilityAddTraits(model.snapshot?.permission == choice.rawValue ? .isSelected : [])
+                    .disabled(model.snapshot?.busy == true || model.working || model.selecting || !model.writable)
+                }
+                .navigationTitle("Permissions")
+                .toolbar { Button("Done") { showPermissions = false } }
+            }
+            .presentationDetents([.medium])
         }
         .sheet(isPresented: $showReasoning) {
             if let project = model.project { reasoningOptions(project) }
@@ -523,14 +542,7 @@ struct RemoteAgentView: View {
                 ChatComposerField(text: Binding(get: { model.draft }, set: model.setDraft), focus: $composing,
                                   prompt: active ? "Send a follow-up…" : "Describe the change you want…",
                                   identifier: "task-draft", disabled: !model.writable || model.selecting,
-                                  commands: [
-                                      ComposerCommand(name: "/files", detail: "Browse workspace files") { inspector = InspectorRoute(tab: .files) },
-                                      ComposerCommand(name: "/diff", detail: "Review changes") { inspector = InspectorRoute(tab: .changes) },
-                                      ComposerCommand(name: "/tools", detail: "Open tool logs") { inspector = InspectorRoute(tab: .terminal) },
-                                      ComposerCommand(name: "/model", detail: "Choose a model") { showModelPicker = true },
-                                      ComposerCommand(name: "/settings", detail: "Open workspace settings") { showProjectSettings = true }
-                                  ],
-                                  catalogScope: [model.endpoint?.origin ?? "", model.project ?? "",
+                                  commands: commands(for: state, active: active), catalogScope: [model.endpoint?.origin ?? "", model.project ?? "",
                                                  model.scope.rawValue, state.session].joined(separator: "|"),
                                   loadPlugins: {
                                       guard model.supportsPluginSelection else { return [] }
@@ -565,19 +577,16 @@ struct RemoteAgentView: View {
                             WorkspaceIcon(name: "Down", size: 14)
                         }.foregroundStyle(WorkspaceDesign.muted)
                     }.buttonStyle(.plain).accessibilityLabel("Reasoning effort").accessibilityIdentifier("reasoning-settings")
-                    ChatPermissionMenu(permission: ChatPermission(rawValue: state.permission) ?? .workspace) { choice in
-                        guard let project = model.project else { return }
-                        settingsError = nil
-                        Task {
-                            do {
-                                try await model.changeProjectSetting("permission", project: project,
-                                                                     fields: ["permission": .string(choice.rawValue)])
-                            } catch { settingsError = error.localizedDescription }
-                        }
-                    }.disabled(active || model.working || model.selecting || !model.writable)
+                    ChatPermissionMenu(permission: ChatPermission(rawValue: state.permission) ?? .workspace,
+                                       choose: choosePermission)
+                        .disabled(active || model.working || model.selecting || !model.writable)
                     Spacer()
                     Button {
-                        if active && model.pending == nil { stopping = model.stoppable }
+                        if model.pending == nil,
+                           let command = ComposerCommand.matching(model.draft, in: commands(for: state, active: active)) {
+                            model.setDraft("")
+                            command.run()
+                        } else if active && model.pending == nil { stopping = model.stoppable }
                         else {
                             composing = false
                             page = .conversation
@@ -600,6 +609,53 @@ struct RemoteAgentView: View {
             .padding(11).background(WorkspaceDesign.card, in: RoundedRectangle(cornerRadius: 18))
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(WorkspaceDesign.rule) }
         }.padding(.horizontal, 16).padding(.bottom, 5)
+    }
+
+    private func choosePermission(_ choice: ChatPermission) {
+        guard let project = model.project, model.snapshot?.busy != true,
+              !model.working, !model.selecting, model.writable else { return }
+        settingsError = nil
+        Task {
+            do {
+                try await model.changeProjectSetting("permission", project: project,
+                                                     fields: ["permission": .string(choice.rawValue)])
+            } catch { settingsError = error.localizedDescription }
+        }
+    }
+
+    private func commands(for state: TeamSnapshot, active: Bool) -> [ComposerCommand] {
+        var commands = [
+            ComposerCommand(name: "/files", detail: "Browse workspace files") { inspector = InspectorRoute(tab: .files) },
+            ComposerCommand(name: "/diff", detail: "Review changes") { inspector = InspectorRoute(tab: .changes) },
+            ComposerCommand(name: "/tools", detail: "Open tool logs") { inspector = InspectorRoute(tab: .terminal) },
+            ComposerCommand(name: "/effort", detail: "Choose reasoning effort") { settingsError = nil; showReasoning = true },
+            ComposerCommand(name: "/model", detail: "Choose a model") { showModelPicker = true },
+            ComposerCommand(name: "/provider", detail: "Open model provider settings") { showProjectSettings = true },
+            ComposerCommand(name: "/sessions", detail: "Browse workspace sessions") { page = .sessions },
+            ComposerCommand(name: "/resume", detail: "Open a saved session") { page = .sessions },
+            ComposerCommand(name: "/settings", detail: "Open workspace settings") { showProjectSettings = true }
+        ]
+        if model.supportsPluginSelection {
+            commands.append(ComposerCommand(name: "/plugins", detail: "Browse available plugins") { showPlugins = true })
+        }
+        if !active && !model.working && !model.selecting && model.writable {
+            commands.append(ComposerCommand(name: "/permissions", detail: "Choose workspace permissions") { showPermissions = true })
+        }
+        if !active && !model.working && !model.selecting && model.writable && !state.session.isEmpty {
+            for name in ["/new", "/clear"] {
+                commands.append(ComposerCommand(name: name, detail: "Start a new session") {
+                    model.select(session: nil)
+                    page = .conversation
+                    composing = true
+                })
+            }
+        }
+        if let last = state.rows.last(where: { $0.kind == "assistant" }) {
+            commands.append(ComposerCommand(name: "/copy", detail: "Copy the last reply as Markdown") {
+                UIPasteboard.general.string = last.text
+            })
+        }
+        return commands
     }
 
     private func reasoningOptions(_ project: String) -> some View {

@@ -4,7 +4,7 @@ body { font: 16px/1.45 -apple-system, sans-serif; color: #24231e; overflow-wrap:
 #message.user { text-align: right; }
 #message.user .md {
   display: inline-block;
-  text-align: right;
+  text-align: left;
   max-width: 100%;
   padding: 14px;
   box-sizing: border-box;
@@ -19,7 +19,7 @@ body { font: 16px/1.45 -apple-system, sans-serif; color: #24231e; overflow-wrap:
 .md h2 { font-size: 1.25em; }
 .md h3 { font-size: 1.125em; }
 .md blockquote { margin: .5em 0; border-left: 2px solid #dcd8cd; padding-left: .7em; color: #6f6c62; }
-.md pre, .md-table-scroll { max-width: 100%; overflow-x: auto; }
+.md pre, .md-table { max-width: 100%; overflow-x: auto; }
 .md pre { padding: .6em; border-radius: 8px; background: #fffefa; }
 .md code { font: .9em ui-monospace, monospace; }
 .md a { color: #a84e36; }
@@ -27,3 +27,7 @@ body { font: 16px/1.45 -apple-system, sans-serif; color: #24231e; overflow-wrap:
 .md-math-block { display: block; overflow-x: auto; text-align: center; }
 .md-math-inline { display: inline-block; vertical-align: middle; }
 .md-math-pending, .md-math-fallback { white-space: pre-wrap; }
+
+.md-table table { border-collapse: collapse; width: max-content; }
+.md-table th, .md-table td { border: 1px solid #dcd8cd; padding: .35em .65em; }
+.md-table th { background: #ede9df; text-align: left; }

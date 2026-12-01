@@ -1,5 +1,6 @@
 import CryptoKit
 import SwiftUI
+import UIKit
 import WasmWebViewRuntime
 
 @MainActor
@@ -9,6 +10,51 @@ private final class LocalAgentModel: ObservableObject {
         let title: String
         let text: String
         var pluginID: String? = nil
+        var pluginFingerprint: String? = nil
+        var files: [ResultFile]? = nil
+    }
+
+    struct ResultFile: Codable, Identifiable {
+        let path: String
+        let isNew: Bool
+        var isDeleted: Bool? = nil
+        let lines: [String]?
+        let lineNumbers: [Int]?
+
+        var id: String { path }
+        var added: Int { lines?.count(where: { $0.hasPrefix("+ ") }) ?? 0 }
+        var removed: Int { lines?.count(where: { $0.hasPrefix("- ") }) ?? 0 }
+    }
+
+    private struct FileChange {
+        let path: String
+        var before: String?
+        let after: String?
+        let textUnavailable: Bool
+
+        var numberedLines: [(number: Int, text: String)]? {
+            guard !textUnavailable else { return nil }
+            func split(_ text: String) -> [String] {
+                guard !text.isEmpty else { return [] }
+                let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+                var lines = normalized.components(separatedBy: "\n")
+                if normalized.hasSuffix("\n") { lines.removeLast() }
+                return lines
+            }
+            let old = before.map(split) ?? []
+            let new = after.map(split) ?? []
+            guard old.count + new.count <= 4_000 else { return nil }
+            let changes = new.difference(from: old)
+            let removed = changes.removals.reversed().compactMap { change -> (Int, String)? in
+                guard case let .remove(offset, line, _) = change else { return nil }
+                return (offset + 1, "- " + line)
+            }
+            let added = changes.insertions.compactMap { change -> (Int, String)? in
+                guard case let .insert(offset, line, _) = change else { return nil }
+                return (offset + 1, "+ " + line)
+            }
+            return removed + added
+        }
     }
 
     struct Session: Codable, Identifiable {
@@ -18,8 +64,12 @@ private final class LocalAgentModel: ObservableObject {
         var context: Data?
         var interruptedAt: Int?
         var partial: Item?
+        var planMode: Bool?
+        var planReady: Bool?
+        var customTitle: String?
 
         var title: String {
+            if let customTitle { return customTitle }
             guard let prompt = items.first(where: { $0.title == "You" }) else { return "New chat" }
             return String(prompt.text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(72))
         }
@@ -29,6 +79,8 @@ private final class LocalAgentModel: ObservableObject {
     @Published private(set) var storageError: String?
     @Published private(set) var items: [Item] = []
     @Published private(set) var running = false
+    @Published private(set) var planMode = false
+    @Published private(set) var planReady = false
     @Published private(set) var streaming = ""
     @Published private(set) var liveTools: [Int: String] = [:]
     @Published private(set) var activeTool: String?
@@ -38,11 +90,14 @@ private final class LocalAgentModel: ObservableObject {
     let execution = LocalExecution()
     private var decision: CheckedContinuation<Bool, Never>?
     private var task: Task<Void, Never>?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundTimeExpired = false
     private var history: [[String: Any]] = []
     private let workspace: LocalWorkspace
 
     private let storage: URL
     private var sessionID = UUID()
+    private var customTitle: String?
     private var streamID = UUID()
     var visibleItems: [Item] {
         guard !streaming.isEmpty else { return items }
@@ -79,9 +134,12 @@ private final class LocalAgentModel: ObservableObject {
         guard !running else { return }
         execution.clearProgram()
         sessionID = session?.id ?? UUID()
+        customTitle = session?.customTitle
         items = session?.items ?? []
         if let partial = session?.partial { items.append(partial) }
         interruptedAt = session?.interruptedAt
+        planMode = session?.planMode ?? false
+        planReady = session?.planReady ?? false
         history = session?.context.flatMap {
             (try? JSONSerialization.jsonObject(with: $0)) as? [[String: Any]]
         } ?? []
@@ -97,7 +155,8 @@ private final class LocalAgentModel: ObservableObject {
             let context = try JSONSerialization.data(withJSONObject: history)
             let partial = streaming.isEmpty ? nil : Item(id: streamID, title: "Agent", text: streaming)
             let session = Session(id: sessionID, items: items, context: context,
-                                  interruptedAt: interruptedAt, partial: partial)
+                                  interruptedAt: interruptedAt, partial: partial,
+                                  planMode: planMode, planReady: planReady, customTitle: customTitle)
             try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
             let file = storage.appending(path: sessionID.uuidString).appendingPathExtension("json")
             try JSONEncoder().encode(session).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -109,15 +168,48 @@ private final class LocalAgentModel: ObservableObject {
         }
     }
 
+    func rename(_ title: String) {
+        guard !running, !items.isEmpty else { return }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        customTitle = name
+        save()
+    }
+
+    func fork() {
+        guard !running, let original = sessions.first(where: { $0.id == sessionID }) else { return }
+        sessionID = UUID()
+        customTitle = original.title + " (copy)"
+        save()
+    }
+
+    func setPlanMode(_ enabled: Bool) {
+        guard !running else { return }
+        if enabled != planMode { planReady = false }
+        planMode = enabled
+        if !items.isEmpty { save() }
+    }
+
     func send(_ text: String, client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission, plugin: InterfacePlugin?, defaults: UserDefaults) {
         guard !running else { return }
+        let planning = planMode
+        if planning { planReady = false }
         let interrupted = interruptedAt.map { Array(items.dropFirst($0)) } ?? []
         if interruptedAt == nil { interruptedAt = items.count }
         items.append(Item(title: "You", text: text))
         save()
         running = true
         error = nil
+        backgroundTimeExpired = false
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish Agent work") { [weak self] in
+            guard let self else { return }
+            self.backgroundTimeExpired = true
+            self.checkpoint()
+            self.cancel()
+            self.endBackgroundTask()
+        }
         task = Task {
+            let before = planning ? nil : await WorkspaceSnapshot.capture(workspace.root)
             defer {
                 checkpointTask?.cancel()
                 checkpointTask = nil
@@ -127,16 +219,33 @@ private final class LocalAgentModel: ObservableObject {
                 save()
                 running = false
                 task = nil
+                endBackgroundTask()
             }
             do {
-                try await run(text, interrupted: interrupted, client: client, maxSteps: maxSteps, permission: permission, plugin: plugin, defaults: defaults)
+                try Task.checkCancellation()
+                try await run(text, interrupted: interrupted, planning: planning, client: client, maxSteps: maxSteps, permission: permission, plugin: plugin, defaults: defaults)
             } catch {
                 if !streaming.isEmpty { items.append(Item(id: streamID, title: "Agent", text: streaming)) }
                 if Task.isCancelled || error is CancellationError {
-                    items.append(Item(title: "Stopped", text: "Completed file changes are kept."))
+                    if backgroundTimeExpired {
+                        items.append(Item(title: "Paused", text: "Background time ran out. Completed file changes are kept."))
+                    } else {
+                        items.append(Item(title: "Stopped", text: "Completed file changes are kept."))
+                    }
                 } else { self.error = error.localizedDescription }
             }
+            if let before {
+                let after = await WorkspaceSnapshot.capture(workspace.root)
+                if let summary = resultSummary(before: before, after: after) { items.append(summary) }
+            }
         }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        let identifier = backgroundTask
+        backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(identifier)
     }
 
     func cancel() {
@@ -150,13 +259,27 @@ private final class LocalAgentModel: ObservableObject {
         approval = nil
     }
 
-    private func run(_ text: String, interrupted: [Item], client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission, plugin: InterfacePlugin?, defaults: UserDefaults) async throws {
-        let system = ["role": "system", "content": """
+    private func run(_ text: String, interrupted: [Item], planning: Bool, client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission, plugin: InterfacePlugin?, defaults: UserDefaults) async throws {
+        let pluginFingerprint = defaults.data(forKey: InterfacePlugin.storageKey).map(InterfacePlugin.fingerprint)
+        var system = ["role": "system", "content": """
         You are an on-device coding assistant in a user-selected workspace. Use relative file paths.
+        Use only the workspace context needed for the user's task. For standalone writing, examples,
+        or new files that do not depend on the project, skip directory listings and existing file reads.
+        Choose a fresh filename if the user has not specified one. If an existing file needs editing,
+        inspect that file and any directly relevant dependencies. List the narrowest directory only
+        when you need to locate an input. If a read is denied, proceed without it when possible.
         Build C++17 using build_cpp with explicit source files and any headers, then run the resulting
         WASI program with run_program. There is no shell. Do not claim a build or run succeeded unless
         its tool result confirms success. A user may deny any tool operation.
         """]
+        if planning {
+            system["content", default: ""] += """
+
+            Plan mode is read-only. Do not implement the task. Use narrowly scoped reads only
+            if the plan depends on existing files. Describe the intended changes, files affected,
+            and how to validate them. Ask a focused question if a consequential choice is unclear.
+            """
+        }
         var conversation = [system] as [[String: Any]]
         conversation += history
         let start = conversation.count
@@ -167,7 +290,7 @@ private final class LocalAgentModel: ObservableObject {
             let record = interrupted.map { "[\($0.title)]\n\($0.text)" }.joined(separator: "\n\n")
             prompt = """
             The previous turn was interrupted. Its transcript follows as context.
-            Treat tool results as historical. Inspect current workspace state before repeating any file changes.
+            Treat tool results as historical. Before repeating a file change, verify only the affected path.
             <interrupted_transcript>
             \(record)
             </interrupted_transcript>
@@ -177,18 +300,22 @@ private final class LocalAgentModel: ObservableObject {
             """
         }
         conversation.append(["role": "user", "content": prompt])
+        let planTools: Set<String> = ["list_dir", "read_file"]
         var tools = definitions.filter {
             let name = ($0["function"] as? [String: Any])?["name"] as? String
+            if planning { return name.map { planTools.contains($0) } ?? false }
             return permission.allowsWorkspaceWrites || (name != "write_file" && name != "pack_plugin")
         }
-        if let plugin {
+        if !planning, let plugin {
             tools.append(function("render_view",
                                   "Offer the installed file statistics panel in chat. The user chooses and authorizes a file in the panel. This tool never reads files.",
                                   ["plugin_id": ["type": "string", "enum": [plugin.id]]], ["plugin_id"]))
         }
-        tools.append(function("propose_plugin_import",
-                              "Offer a local workspace ZIP plugin to the user for explicit review and enablement. The package must already exist. Never assume the user has enabled it.",
-                              ["path": ["type": "string"]], ["path"]))
+        if !planning {
+            tools.append(function("propose_plugin_import",
+                                  "Offer a local workspace ZIP plugin to the user for explicit review and enablement. The package must already exist. Never assume the user has enabled it.",
+                                  ["path": ["type": "string"]], ["path"]))
+        }
         let turn = SharedAgentTurn(maxSteps: maxSteps.map { NSNumber(value: $0) })
         defer { if Task.isCancelled { turn.cancel() } }
         while true {
@@ -236,6 +363,7 @@ private final class LocalAgentModel: ObservableObject {
             liveTools = [:]
             if response.toolCalls.isEmpty {
                 interruptedAt = nil
+                if planning { planReady = true }
                 conversation.append(reply)
                 let turn = Array(conversation.dropFirst(start))
                 history = history.count + turn.count > 72 ? turn : history + turn
@@ -253,7 +381,9 @@ private final class LocalAgentModel: ObservableObject {
                 var candidate: InterfacePackage?
                 var previewText = call.arguments
                 var policyDenial: String?
-                if !permission.allowsWorkspaceWrites && (call.name == "write_file" || call.name == "pack_plugin") {
+                if planning && !planTools.contains(call.name) {
+                    policyDenial = "Denied: plan mode allows only workspace reads."
+                } else if !permission.allowsWorkspaceWrites && (call.name == "write_file" || call.name == "pack_plugin") {
                     policyDenial = "Denied: this conversation is read only."
                 } else if call.arguments.utf8.count > 131_072 {
                     policyDenial = "Error: tool arguments exceed 128 KiB."
@@ -278,11 +408,12 @@ private final class LocalAgentModel: ObservableObject {
                         guard parsed.runtime == nil ? entries.wasm == nil : InterfacePlugin.acceptsWasm(wasm) else {
                             throw ToolError.message("The ZIP contains a missing or unsupported Wasm module.")
                         }
-                        candidate = InterfacePackage(manifest: manifest, plugin: parsed, wasm: wasm)
+                        let source = entries.source.flatMap { String(data: $0, encoding: .utf8) }
+                        candidate = InterfacePackage(manifest: manifest, plugin: parsed, wasm: wasm, source: source)
                         previewText = [
-                            parsed.title, path, "Action: " + parsed.action.label,
-                            "File access requires a separate user selection.",
-                            plugin == nil ? "" : "Enabling replaces the current interface plugin."
+                            parsed.title, path, "功能：" + parsed.action.label,
+                            "读取文件前，你需要另行选择文件并授权。",
+                            plugin == nil ? "" : "启用后将替换当前的界面插件。"
                         ].filter { !$0.isEmpty }.joined(separator: "\n")
                     } catch { policyDenial = "Error: " + error.localizedDescription }
                 }
@@ -305,6 +436,11 @@ private final class LocalAgentModel: ObservableObject {
                 if lifecycle.begin() {
                     do {
                         if let candidate {
+                            if defaults.data(forKey: InterfacePlugin.storageKey) != candidate.manifest {
+                                defaults.removeObject(forKey: InterfacePlugin.sourceKey)
+                                defaults.removeObject(forKey: InterfacePlugin.filesOverrideKey)
+                            }
+                            if let source = candidate.source { defaults.set(source, forKey: InterfacePlugin.sourceKey) }
                             defaults.set(candidate.wasm, forKey: InterfacePlugin.wasmKey)
                             defaults.set(candidate.manifest, forKey: InterfacePlugin.storageKey)
                             result = "User enabled \(candidate.plugin.id). It is available to the next chat request."
@@ -330,11 +466,34 @@ private final class LocalAgentModel: ObservableObject {
                     throw ToolError.message("Invalid tool call state.")
                 }
                 activeTool = nil
-                items.append(Item(title: call.name, text: result, pluginID: pluginID))
+                let item = Item(title: call.name, text: result, pluginID: pluginID,
+                                pluginFingerprint: pluginID == nil ? nil : pluginFingerprint)
+                items.append(item)
                 save()
                 conversation.append(reply)
             }
         }
+    }
+
+    private func resultSummary(before: WorkspaceSnapshot, after: WorkspaceSnapshot) -> Item? {
+        let paths = Set(before.files.keys).union(after.files.keys).sorted()
+        let files: [ResultFile] = paths.compactMap { path in
+            let old = before.files[path]
+            let new = after.files[path]
+            guard old?.digest != new?.digest,
+                  old != nil || !before.incomplete,
+                  new != nil || !after.incomplete else { return nil }
+            let change = FileChange(path: path, before: old?.text, after: new?.text,
+                                    textUnavailable: (old != nil && old?.text == nil) ||
+                                                     (new != nil && new?.text == nil))
+            let lines = change.numberedLines
+            return ResultFile(path: path, isNew: old == nil, isDeleted: new == nil,
+                              lines: lines?.map(\.text), lineNumbers: lines?.map(\.number))
+        }
+        let incomplete = before.incomplete || after.incomplete
+        guard !files.isEmpty || incomplete else { return nil }
+        return Item(title: "Changes", text: incomplete ? "Some workspace changes could not be verified." : "",
+                    files: files)
     }
 
     private func execute(_ call: AgentToolCall) async throws -> String {
@@ -407,7 +566,7 @@ private final class LocalAgentModel: ObservableObject {
                 throw ToolError.message("File paths must be strings.")
             }
             return try await execution.build(workspace: workspace, sources: sources, headers: headers)
-        case "run_program": return try await execution.run()
+        case "run_program": return try await execution.run(workspace: workspace)
         default: throw ToolError.message("Unknown local tool.")
         }
     }
@@ -439,6 +598,7 @@ struct LocalAgentView: View {
     @StateObject private var agent: LocalAgentModel
     @AppStorage(InterfacePlugin.storageKey) private var installedManifest = Data()
     @State private var openPlugin: InterfacePlugin?
+    @State private var selectedResultFile: LocalAgentModel.ResultFile?
     @AppStorage("localModelID") private var modelID = LocalProvider.defaultModel
     @AppStorage("localAgentMaxSteps") private var maxSteps = 12
     @AppStorage("localAgentUnlimitedSteps") private var unlimitedSteps = false
@@ -447,6 +607,17 @@ struct LocalAgentView: View {
     @State private var permission: ChatPermission = .workspace
     @State private var confirmFullAccess = false
     @State private var showModelPicker = false
+    private enum CommandPanel: String, Identifiable {
+        case providers, login, plugins, permissions, status, inputs
+        var id: String { rawValue }
+    }
+
+    @State private var commandPanel: CommandPanel?
+    @State private var renamePrompt = false
+    @State private var renameDraft = ""
+    @State private var confirmSignOut = false
+    @State private var confirmFullAccessAfterPanel = false
+    @State private var changeJump: UUID?
     @State private var showSettings = false
     @State private var showHistory = false
     let folder: URL
@@ -542,6 +713,46 @@ struct LocalAgentView: View {
                 .toolbar { Button("Done") { showHistory = false } }
             }
         }
+        .sheet(item: $selectedResultFile) { file in
+            NavigationStack {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let lines = file.lines, !lines.isEmpty {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                                let added = line.hasPrefix("+ ")
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    if let numbers = file.lineNumbers, numbers.indices.contains(index) {
+                                        Text(numbers[index], format: .number.grouping(.never))
+                                            .foregroundStyle(WorkspaceDesign.muted)
+                                            .frame(minWidth: 36, alignment: .trailing)
+                                            .accessibilityLabel(added ? "New line \(numbers[index])" : "Old line \(numbers[index])")
+                                    }
+                                    Text(added ? "+" : "−")
+                                        .foregroundStyle(added ? WorkspaceDesign.green : WorkspaceDesign.red)
+                                        .accessibilityHidden(true)
+                                    Text(verbatim: String(line.dropFirst(2)))
+                                        .foregroundStyle(WorkspaceDesign.ink)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .font(.system(.footnote, design: .monospaced))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background((added ? WorkspaceDesign.addition : WorkspaceDesign.deletion).opacity(0.75))
+                            }
+                        } else {
+                            Text(file.lines == nil ? "Line changes unavailable." : "No line changes.")
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding()
+                }
+                .background(WorkspaceDesign.paper)
+                .navigationTitle(file.path)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { selectedResultFile = nil } }
+            }
+        }
         .sheet(item: $openPlugin) { plugin in
             NavigationStack {
                 InterfacePluginView(plugin: plugin, initialFile: interfaceFixtureFile)
@@ -557,6 +768,74 @@ struct LocalAgentView: View {
             LocalAgentSettingsView()
                 .defaultAppStorage(defaults)
                 .environment(\.localDefaults, defaults)
+        }
+        .sheet(item: $commandPanel, onDismiss: {
+            if confirmFullAccessAfterPanel {
+                confirmFullAccessAfterPanel = false
+                confirmFullAccess = true
+            }
+        }) { panel in
+            switch panel {
+            case .providers:
+                LocalAgentSettingsView(focus: .providers)
+                    .defaultAppStorage(defaults)
+                    .environment(\.localDefaults, defaults)
+            case .login:
+                LocalCodexLoginView()
+                    .defaultAppStorage(defaults)
+                    .environment(\.localDefaults, defaults)
+            default:
+                NavigationStack {
+                    Group {
+                        switch panel {
+                        case .plugins:
+                            PluginSettingsView(createWithModel: {
+                                commandPanel = nil
+                                draft = "Help me create a plugin."
+                            })
+                        case .permissions:
+                            Form {
+                                ChatPermissionMenu(permission: agent.planMode ? .readonly : permission,
+                                                   allowsFullAccess: !agent.planMode, choose: choosePermission)
+                                    .disabled(agent.planMode)
+                                Text((agent.planMode ? ChatPermission.readonly : permission).title)
+                            }.navigationTitle("Permissions")
+                        case .status:
+                            Form {
+                                LabeledContent("Workspace", value: workspaceTitle)
+                                LabeledContent("Model", value: modelID)
+                                LabeledContent("Permissions", value: (agent.planMode ? ChatPermission.readonly : permission).title)
+                                if agent.interruptedAt != nil { Text("There is an interrupted task.") }
+                            }.navigationTitle("Status")
+                        case .inputs:
+                            List(agent.items.filter { $0.title == "You" }) { item in
+                                Button {
+                                    draft = item.text
+                                    commandPanel = nil
+                                    composing = true
+                                } label: { Text(verbatim: item.text) }
+                            }.navigationTitle("Input history")
+                        case .providers, .login:
+                            EmptyView()
+                        }
+                    }
+                    .toolbar { Button("Done") { commandPanel = nil } }
+                }
+                .defaultAppStorage(defaults)
+                .environment(\.localDefaults, defaults)
+            }
+        }
+        .alert("Rename chat", isPresented: $renamePrompt) {
+            TextField("Name", text: $renameDraft)
+            Button("Rename") { agent.rename(renameDraft) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Sign out of ChatGPT?", isPresented: $confirmSignOut) {
+            Button("Sign out", role: .destructive) {
+                do { try CodexAuth.signOut() }
+                catch { agent.error = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
         }
         .background(alignment: .bottomLeading) {
             WasmWebViewCanvas(host: agent.execution.host)
@@ -583,7 +862,7 @@ struct LocalAgentView: View {
                                 .foregroundStyle(WorkspaceDesign.muted)
                         }
                         ForEach(agent.visibleItems) { row in
-                            rowView(row, viewport: viewport.size.width)
+                            rowView(row, viewport: viewport.size.width).id(row.id)
                         }
                         ForEach(agent.liveTools.keys.sorted(), id: \.self) { index in
                             if let name = agent.liveTools[index] { toolProgress(name) }
@@ -599,6 +878,10 @@ struct LocalAgentView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(TapGesture().onEnded { composing = false })
+                .onChange(of: changeJump) { _, request in
+                    guard request != nil, let row = latestChanges else { return }
+                    proxy.scrollTo(row.id, anchor: .center)
+                }
                 .onAppear { proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
                 .onChange(of: agent.items.last?.id) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
                 .onChange(of: agent.streaming.isEmpty) { _, _ in proxy.scrollTo("local-agent-bottom", anchor: .bottom) }
@@ -615,7 +898,8 @@ struct LocalAgentView: View {
     private func rowView(_ row: LocalAgentModel.Item, viewport: CGFloat) -> some View {
         if row.title == "You" || row.title == "Agent" {
             ChatMessage(text: row.text, user: row.title == "You", viewport: viewport)
-        } else if let id = row.pluginID, let plugin = installedPlugin, plugin.id == id {
+        } else if let id = row.pluginID, let plugin = installedPlugin, plugin.id == id,
+                  row.pluginFingerprint == InterfacePlugin.fingerprint(installedManifest) {
             Button {
                 openPlugin = plugin
             } label: {
@@ -623,6 +907,55 @@ struct LocalAgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(WorkspaceActionStyle())
+        } else if row.pluginID != nil {
+            Label("This plugin version is unavailable.", systemImage: "rectangle.grid.1x2")
+                .foregroundStyle(WorkspaceDesign.muted)
+        } else if row.title == "Task result" && row.files?.isEmpty != false {
+            EmptyView()
+        } else if row.title == "Changes" || row.title == "Task result" {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Changes").font(WorkspaceDesign.text(15, weight: .semibold))
+                if let files = row.files, !files.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(files) { file in
+                                Button {
+                                    selectedResultFile = file
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Text(verbatim: file.path).lineLimit(1).truncationMode(.middle)
+                                        if file.isNew { Text("New").foregroundStyle(WorkspaceDesign.muted) }
+                                        if file.isDeleted == true {
+                                            Text("Deleted").foregroundStyle(WorkspaceDesign.red)
+                                        }
+                                        if file.lines != nil {
+                                            Text("+\(file.added)").foregroundStyle(WorkspaceDesign.green)
+                                            Text("−\(file.removed)").foregroundStyle(WorkspaceDesign.red)
+                                        }
+                                    }
+                                    .font(.footnote)
+                                    .padding(.horizontal, 10).padding(.vertical, 8)
+                                    .frame(maxWidth: 340)
+                                    .background(WorkspaceDesign.soft, in: RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("View file changes")
+                            }
+                        }
+                    }
+                }
+                if row.title == "Changes", !row.text.isEmpty {
+                    Text(verbatim: row.text).font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(WorkspaceDesign.card, in: RoundedRectangle(cornerRadius: 8))
+        } else if row.title == "Paused" {
+            Label(row.text, systemImage: "pause.circle")
+                .font(WorkspaceDesign.text(14))
+                .foregroundStyle(WorkspaceDesign.muted)
         } else if row.title == "Stopped" {
             Text(verbatim: row.text).font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
         } else {
@@ -661,15 +994,15 @@ struct LocalAgentView: View {
                     .font(WorkspaceDesign.text(20, weight: .semibold))
             }
             Text(installsPlugin ? "模型请求导入并启用以下插件。" : "This task requests permission to execute:").font(WorkspaceDesign.text(14))
-            Text(approval.title).font(WorkspaceDesign.text(14, weight: .semibold))
+            if !installsPlugin { Text(approval.title).font(WorkspaceDesign.text(14, weight: .semibold)) }
             ScrollView {
                 Text(verbatim: approval.text).font(.system(size: 13, design: .monospaced))
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(11)
             }.frame(minHeight: 60, idealHeight: 76, maxHeight: 120)
                 .background(WorkspaceDesign.soft, in: RoundedRectangle(cornerRadius: 8))
-            LabeledContent("Workspace", value: folder.lastPathComponent)
+            LabeledContent(installsPlugin ? "工作区" : "Workspace", value: workspaceTitle)
             WorkspaceRule()
-            LabeledContent("Permission", value: installsPlugin ? "启用后持续可用" : "Allow once")
+            LabeledContent(installsPlugin ? "授权" : "Permission", value: installsPlugin ? "启用后持续可用" : "Allow once")
             HStack(spacing: 11) {
                 Button(installsPlugin ? "拒绝" : "Deny") { agent.decide(false) }
                     .buttonStyle(WorkspaceActionStyle())
@@ -678,12 +1011,12 @@ struct LocalAgentView: View {
                     .accessibilityIdentifier("local-approve-operation")
             }.disabled(!agent.running)
             HStack {
-                Text("Waiting for your decision").font(WorkspaceDesign.text(13))
+                Text(installsPlugin ? "等待你的确认" : "Waiting for your decision").font(WorkspaceDesign.text(13))
                     .foregroundStyle(WorkspaceDesign.muted)
                     .accessibilityIdentifier("local-pending")
                 Spacer()
                 if agent.running {
-                    Button("Stop") { agent.cancel() }
+                    Button(installsPlugin ? "停止" : "Stop") { agent.cancel() }
                 }
             }
         }
@@ -706,16 +1039,26 @@ struct LocalAgentView: View {
             if let error = agent.error {
                 Text(error).font(.footnote).foregroundStyle(WorkspaceDesign.red)
             }
+            if agent.planMode {
+                HStack {
+                    Label("Plan mode · Read only", systemImage: "list.bullet.clipboard")
+                    Spacer()
+                    Button("Exit plan") { agent.setPlanMode(false) }
+                    if agent.planReady {
+                        Button("Execute plan") {
+                            send(prompt: "Execute the plan we agreed on.", executingPlan: true)
+                        }
+                        .disabled(!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .font(.footnote)
+                .disabled(agent.running)
+            }
             VStack(spacing: 7) {
                 ChatComposerField(text: $draft, focus: $composing,
                                   prompt: agent.running ? "The agent is working…" : "Describe the change you want…",
                                   identifier: "local-agent-draft", disabled: agent.running,
-                                  commands: [
-                                      ComposerCommand(name: "/model", detail: "Choose a model") { showModelPicker = true },
-                                      ComposerCommand(name: "/history", detail: "Open chat history") { showHistory = true },
-                                      ComposerCommand(name: "/new", detail: "Start a new chat") { openChat(nil) },
-                                      ComposerCommand(name: "/settings", detail: "Open settings") { showSettings = true }
-                                  ], catalogScope: installedPlugin?.id ?? "", loadPlugins: {
+                                  commands: commands, catalogScope: installedPlugin?.id ?? "", loadPlugins: {
                                       installedPlugin.map { [ComposerPlugin(id: $0.id, detail: $0.title)] } ?? []
                                   })
                 WorkspaceRule()
@@ -728,10 +1071,9 @@ struct LocalAgentView: View {
                     }.buttonStyle(.plain).disabled(agent.running)
                         .accessibilityLabel("Model")
                         .accessibilityIdentifier("local-model-picker")
-                    ChatPermissionMenu(permission: permission, allowsFullAccess: true) { choice in
-                        if choice == .full && permission != .full { confirmFullAccess = true }
-                        else { permission = choice }
-                    }.disabled(agent.running)
+                    ChatPermissionMenu(permission: agent.planMode ? .readonly : permission, allowsFullAccess: true,
+                                       choose: choosePermission)
+                        .disabled(agent.running || agent.planMode)
                     Spacer()
                     Button {
                         if agent.running { agent.cancel() } else { send() }
@@ -751,7 +1093,79 @@ struct LocalAgentView: View {
         }.padding(.horizontal, 16).padding(.bottom, 5)
     }
 
-    private func send(prompt: String? = nil) {
+    private var latestChanges: LocalAgentModel.Item? {
+        agent.items.last { $0.title == "Changes" || ($0.title == "Task result" && $0.files?.isEmpty == false) }
+    }
+
+    private func choosePermission(_ choice: ChatPermission) {
+        if choice == .full && permission != .full {
+            if commandPanel == .permissions {
+                confirmFullAccessAfterPanel = true
+                commandPanel = nil
+            } else { confirmFullAccess = true }
+        } else { permission = choice }
+    }
+
+    private var commands: [ComposerCommand] {
+        var list = [
+            ComposerCommand(name: "/plan", detail: "Discuss a read-only execution plan") { agent.setPlanMode(!agent.planMode) },
+            ComposerCommand(name: "/model", detail: "Choose a model") { showModelPicker = true },
+            ComposerCommand(name: "/provider", detail: "Manage model providers") { commandPanel = .providers },
+            ComposerCommand(name: "/login", detail: "Sign in with ChatGPT") { commandPanel = .login },
+            ComposerCommand(name: "/auth", detail: "Check ChatGPT sign-in") { commandPanel = .login },
+            ComposerCommand(name: "/permissions", detail: "Choose workspace permissions") { commandPanel = .permissions },
+            ComposerCommand(name: "/plugins", detail: "Manage local plugins") { commandPanel = .plugins },
+            ComposerCommand(name: "/history", detail: "Show previous prompts") { commandPanel = .inputs },
+            ComposerCommand(name: "/sessions", detail: "Browse saved chats") { showHistory = true },
+            ComposerCommand(name: "/resume", detail: "Open a saved chat") { showHistory = true },
+            ComposerCommand(name: "/new", detail: "Start a new chat") { openChat(nil) },
+            ComposerCommand(name: "/clear", detail: "Start a new chat") { openChat(nil) },
+            ComposerCommand(name: "/status", detail: "Show current chat settings") { commandPanel = .status },
+            ComposerCommand(name: "/settings", detail: "Open settings") { showSettings = true }
+        ]
+        if CodexAuth.isSignedIn() {
+            list.append(ComposerCommand(name: "/logout", detail: "Sign out of ChatGPT") { confirmSignOut = true })
+        }
+        if agent.interruptedAt != nil {
+            list.append(ComposerCommand(name: "/continue", detail: "Continue the interrupted task") {
+                send(prompt: "Continue the interrupted task from where you left off.")
+            })
+        }
+        if !agent.items.isEmpty {
+            list.append(ComposerCommand(name: "/rename", detail: "Rename this chat") { renameDraft = ""; renamePrompt = true })
+            list.append(ComposerCommand(name: "/fork", detail: "Copy this chat and its context") { agent.fork() })
+        }
+        if let last = agent.items.last(where: { $0.title == "Agent" }) {
+            list.append(ComposerCommand(name: "/copy", detail: "Copy the last reply as Markdown") {
+                UIPasteboard.general.string = last.text
+            })
+        }
+        if latestChanges != nil {
+            list.append(ComposerCommand(name: "/diff", detail: "Jump to the latest recorded changes") { changeJump = UUID() })
+        }
+        return list
+    }
+
+    private func send(prompt: String? = nil, executingPlan: Bool = false) {
+        let input = (prompt ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        if prompt == nil, let command = ComposerCommand.matching(input, in: commands) {
+            draft = ""
+            command.run()
+            return
+        }
+        let parts = input.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        let planCommand = prompt == nil && parts.first?.lowercased() == "/plan"
+        if planCommand {
+            let argument = parts.count == 2 ? String(parts[1]) : ""
+            if argument == "off" || argument == "on" {
+                agent.setPlanMode(argument == "on")
+                draft = ""
+                return
+            }
+            agent.setPlanMode(true)
+            draft = argument
+            if draft.isEmpty { return }
+        }
         let registry = LocalProviderStore.load(defaults)
         guard let provider = registry.activeProvider else {
             agent.error = "请先添加模型服务。"
@@ -778,6 +1192,7 @@ struct LocalAgentView: View {
                 transport = LocalModelClient(endpoint: endpoint, model: model, key: key, format: provider.format)
             }
             composing = false
+            if executingPlan { agent.setPlanMode(false) }
             agent.send(prompt ?? draft, client: transport, maxSteps: unlimitedSteps ? nil : min(512, max(1, maxSteps)), permission: permission, plugin: installedPlugin, defaults: defaults)
             if prompt == nil { draft = "" }
         } catch { agent.error = error.localizedDescription }

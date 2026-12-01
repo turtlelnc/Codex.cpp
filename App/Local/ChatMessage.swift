@@ -61,10 +61,12 @@ struct ChatMessage: View {
 
     var body: some View {
         Group {
-            if MathMarkdownView.containsMath(text) {
+            if MathMarkdownView.containsMath(text) ||
+                text.range(of: #"(?m)^[^\r\n]*\|[^\r\n]*\r?\n[ \t]*\|?[ \t]*:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)*[ \t]*\|?[ \t]*\r?$"#,
+                           options: .regularExpression) != nil {
                 ZStack(alignment: user ? .trailing : .leading) {
                     if mathHeight == 0 {
-                        ChatMarkdown(text: text, trailing: user)
+                        ChatMarkdown(text: text, compactCode: user)
                             .frame(maxWidth: user ? userWidth : .infinity,
                                    alignment: user ? .trailing : .leading)
                     }
@@ -77,14 +79,14 @@ struct ChatMessage: View {
                 .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
             } else if user {
                 FittedMessageLayout(maximum: userWidth) {
-                    ChatMarkdown(text: text, trailing: true).padding(14)
+                    ChatMarkdown(text: text, compactCode: true).padding(14)
                 }
                 .background(WorkspaceDesign.soft, in: RoundedRectangle(cornerRadius: 14))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("user-chat-message")
                 .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
-                ChatMarkdown(text: text, trailing: false)
+                ChatMarkdown(text: text, compactCode: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("assistant-chat-message")
             }
@@ -97,21 +99,24 @@ private struct FittedMessageLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let message = subviews.first else { return .zero }
-        let ideal = message.sizeThatFits(.unspecified)
-        let width = min(ideal.width, maximum, proposal.width ?? maximum)
-        let measured = message.sizeThatFits(ProposedViewSize(width: width, height: nil))
-        return CGSize(width: width, height: measured.height)
+        return message.sizeThatFits(wrappingProposal(proposal, for: message))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
-                              proposal: ProposedViewSize(width: bounds.width, height: nil))
+        guard let message = subviews.first else { return }
+        message.place(at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top,
+                      proposal: wrappingProposal(proposal, for: message))
+    }
+
+    private func wrappingProposal(_ proposal: ProposedViewSize, for message: LayoutSubview) -> ProposedViewSize {
+        let ideal = message.sizeThatFits(.unspecified)
+        return ProposedViewSize(width: min(ideal.width, maximum, proposal.width ?? maximum), height: nil)
     }
 }
 
 private struct ChatMarkdown: View {
     let text: String
-    let trailing: Bool
+    let compactCode: Bool
 
     private enum Block {
         case paragraph(String)
@@ -123,7 +128,7 @@ private struct ChatMarkdown: View {
     }
 
     var body: some View {
-        VStack(alignment: trailing ? .trailing : .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 9) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .paragraph(let value):
@@ -144,7 +149,7 @@ private struct ChatMarkdown: View {
                         .overlay(alignment: .leading) {
                             Rectangle().fill(WorkspaceDesign.rule).frame(width: 2)
                         }
-                case .code(let value) where trailing:
+                case .code(let value) where compactCode:
                     Text(verbatim: value).font(.system(.footnote, design: .monospaced))
                 case .code(let value):
                     ScrollView(.horizontal) {
@@ -157,7 +162,7 @@ private struct ChatMarkdown: View {
                     WorkspaceRule()
                 }
             }
-        }.multilineTextAlignment(trailing ? .trailing : .leading).textSelection(.enabled)
+        }.multilineTextAlignment(.leading).textSelection(.enabled)
     }
 
     private func inline(_ value: String) -> Text {

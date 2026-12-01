@@ -157,7 +157,8 @@ final class RemoteAgentModel: ObservableObject {
     }
 
     var pending: TeamSubmission? {
-        storage?.submissions.first { $0.key.endpoint == endpoint && $0.key.project == project && $0.key.workspaceScope == scope && $0.jobID == nil }
+        guard let key else { return nil }
+        return storage?.submissions.first { $0.key == key && $0.jobID == nil }
     }
 
     var latestJob: TeamJob? {
@@ -454,11 +455,16 @@ final class RemoteAgentModel: ObservableObject {
                 message = result["duplicate"].bool ? "已确认原任务" : "任务已提交"
                 await refresh()
             }
-        } catch TeamError.rejected(400, let reason) where
-            submission.requestedPlugin != nil && reason.hasPrefix("Requested plugin is unavailable:") {
+        } catch TeamError.rejected(let status, let reason) where existing == nil && [400, 401, 403, 404, 413, 422].contains(status) {
             do {
                 try updateStorage { $0.submissions.removeAll { $0.id == submission.id && $0.jobID == nil } }
-                if view == viewRevision { pluginSelectionError = reason }
+                if view == viewRevision {
+                    if submission.requestedPlugin != nil && reason.hasPrefix("Requested plugin is unavailable:") {
+                        pluginSelectionError = reason
+                    } else {
+                        report(TeamError.rejected(status, reason))
+                    }
+                }
             } catch {
                 if view == viewRevision { report(error) }
             }

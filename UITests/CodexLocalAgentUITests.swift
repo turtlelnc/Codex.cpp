@@ -445,6 +445,8 @@ final class CodexLocalAgentUITests: XCTestCase {
         }
         XCTAssertTrue(app.staticTexts["Verified: local C++ build and execution."].waitForExistence(timeout: 75),
                       app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Changes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["hello.cpp"].exists)
         permissions.tap()
         app.buttons["Full Access"].tap()
         let enable = app.buttons["Enable Full Access"]

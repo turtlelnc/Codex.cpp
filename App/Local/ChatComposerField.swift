@@ -4,6 +4,11 @@ struct ComposerCommand {
     let name: String
     let detail: String
     let run: () -> Void
+
+    static func matching(_ input: String, in commands: [Self]) -> Self? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return commands.first { $0.name == name }
+    }
 }
 
 struct ComposerPlugin: Identifiable {

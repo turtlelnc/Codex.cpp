@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import WasmRuntimeCore
 import WasmWebViewRuntime
@@ -52,6 +53,74 @@ struct LocalWorkspace {
     }
 }
 
+struct WorkspaceSnapshot: Sendable {
+    struct File: Equatable, Sendable {
+        let digest: SHA256.Digest
+        let text: String?
+    }
+
+    var files: [String: File] = [:]
+    var incomplete = false
+
+    static func capture(_ folder: URL) async -> Self {
+        await Task.detached(priority: .utility) {
+            LocalWorkspace(root: folder).access {
+                var snapshot = Self()
+                let root = folder.resolvingSymlinksInPath().standardizedFileURL
+                let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+                guard let entries = FileManager.default.enumerator(
+                    at: root, includingPropertiesForKeys: Array(keys), errorHandler: { _, _ in
+                        snapshot.incomplete = true
+                        return true
+                    }
+                ) else { return Self(incomplete: true) }
+                var remainingHashBytes = 256 * 1_024 * 1_024
+                var remainingTextBytes = 8 * 1_024 * 1_024
+                for (index, entry) in entries.enumerated() {
+                    guard index < 20_000 else { snapshot.incomplete = true; break }
+                    guard let url = entry as? URL else { snapshot.incomplete = true; continue }
+                    let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+                    let prefix = root.path + "/"
+                    let absolute = parent.appendingPathComponent(url.lastPathComponent).path
+                    guard absolute.hasPrefix(prefix) else { snapshot.incomplete = true; continue }
+                    let path = String(absolute.dropFirst(prefix.count))
+                    do {
+                        let values = try url.resourceValues(forKeys: keys)
+                        if values.isSymbolicLink == true {
+                            entries.skipDescendants()
+                            let target = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+                            snapshot.files[path] = File(digest: SHA256.hash(data: Data(("link:" + target).utf8)), text: nil)
+                        } else if values.isRegularFile == true {
+                            guard let size = values.fileSize, size <= remainingHashBytes else {
+                                snapshot.incomplete = true
+                                continue
+                            }
+                            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+                            guard resolved.path == absolute else { snapshot.incomplete = true; continue }
+                            let handle = try FileHandle(forReadingFrom: url)
+                            defer { try? handle.close() }
+                            var hash = SHA256()
+                            let keepText = size <= min(65_536, remainingTextBytes)
+                            var text = Data()
+                            while let bytes = try handle.read(upToCount: 65_536), !bytes.isEmpty {
+                                guard bytes.count <= remainingHashBytes else { throw CocoaError(.fileReadTooLarge) }
+                                remainingHashBytes -= bytes.count
+                                hash.update(data: bytes)
+                                if keepText && text.count <= 65_536 { text.append(bytes) }
+                            }
+                            let decoded = keepText && text.count <= 65_536 && !text.contains(0)
+                                ? String(data: text, encoding: .utf8) : nil
+                            if decoded != nil { remainingTextBytes -= text.count }
+                            snapshot.files[path] = File(digest: hash.finalize(), text: decoded)
+                        }
+                    } catch { snapshot.incomplete = true }
+                }
+                return snapshot
+            }
+        }.value
+    }
+}
+
 private final class LocalOutput: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes = Data()
@@ -71,8 +140,12 @@ private final class LocalOutput: @unchecked Sendable {
 final class LocalExecution {
     let host = WasmWebViewHost()
     private var executable: Data?
+    private var builtInputs: [String: SHA256.Digest] = [:]
 
-    func clearProgram() { executable = nil }
+    func clearProgram() {
+        executable = nil
+        builtInputs.removeAll()
+    }
 
     private func temporaryFolder() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -81,7 +154,7 @@ final class LocalExecution {
     }
 
     func build(workspace: LocalWorkspace, sources: [String], headers: [String]) async throws -> String {
-        executable = nil
+        clearProgram()
         let paths = sources + headers
         guard (1...8).contains(sources.count), paths.count <= 32, Set(paths).count == paths.count,
               sources.allSatisfy({ ["cpp", "cc", "cxx"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }),
@@ -94,9 +167,11 @@ final class LocalExecution {
         let root = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
         let inputs = root.appendingPathComponent("inputs")
+        var inputHashes: [String: SHA256.Digest] = [:]
         try workspace.access {
             for path in paths {
                 let bytes = try workspace.read(workspace.file(path), limit: 262_144)
+                inputHashes[path] = SHA256.hash(data: bytes)
                 let target = inputs.appendingPathComponent(path)
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try bytes.write(to: target)
@@ -130,11 +205,23 @@ final class LocalExecution {
         let module = try workspace.read(root.appendingPathComponent("program.wasm"), limit: 8_388_608)
         guard module.starts(with: [0, 97, 115, 109]) else { throw ToolError.message("Invalid linker output.") }
         executable = module
+        builtInputs = inputHashes
         return "Built a WASI program (\(module.count) bytes).\n\(diagnostics)\(output)"
     }
 
-    func run() async throws -> String {
+    func run(workspace: LocalWorkspace) async throws -> String {
         guard let executable else { throw ToolError.message("Build the program first.") }
+        let unchanged = workspace.access {
+            builtInputs.allSatisfy { path, digest in
+                guard let file = try? workspace.file(path),
+                      let bytes = try? workspace.read(file, limit: 262_144) else { return false }
+                return SHA256.hash(data: bytes) == digest
+            }
+        }
+        guard unchanged else {
+            clearProgram()
+            throw ToolError.message("Build inputs changed. Rebuild before running.")
+        }
         let process = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: process) }
         let module = process.appendingPathComponent("program.wasm")

@@ -9,7 +9,8 @@ struct PluginSettingsView: View {
     @State private var importing = false
     @State private var exporting = false
     @State private var error: String?
-    @State private var source: String?
+    @AppStorage(InterfacePlugin.sourceKey) private var source = ""
+    @State private var replacement: InterfacePackage?
     @State private var pending: InterfacePackage?
     @AppStorage(InterfacePlugin.wasmKey) private var enabledWasm = Data()
     @AppStorage(InterfacePlugin.storageKey) private var installedManifest = Data()
@@ -29,7 +30,7 @@ struct PluginSettingsView: View {
             Section {
                 Button("导入插件") { importing = true }
                 Button("使用模型制作", action: createWithModel)
-                if let source {
+                if !source.isEmpty {
                     NavigationLink("查看源码") {
                         ScrollView([.vertical, .horizontal]) {
                             Text(verbatim: source).font(.system(.body, design: .monospaced))
@@ -51,8 +52,7 @@ struct PluginSettingsView: View {
                 Section("待试用") {
                     NavigationLink("预览并试用 " + pending.plugin.title) {
                         InterfacePackagePreview(package: pending, initialFile: previewFile) {
-                            enabledWasm = pending.wasm
-                            installedManifest = pending.manifest
+                            requestInstall(pending)
                             self.pending = nil
                         }
                     }
@@ -73,6 +73,7 @@ struct PluginSettingsView: View {
                         filesOverride = ""
                         installedManifest = Data()
                         enabledWasm = Data()
+                        source = ""
                     }
                 } header: {
                     Text("插件界面")
@@ -99,8 +100,8 @@ struct PluginSettingsView: View {
                         throw ToolError.message("Wasm 插件需要 ZIP 中的 plugin.wasm。")
                     }
                     pending = nil
-                    enabledWasm = Data()
-                    installedManifest = data
+                    let plugin = try InterfacePlugin.decode(data)
+                    requestInstall(InterfacePackage(manifest: data, plugin: plugin, wasm: Data()))
                 } else {
                     let data = try workspace.read(url, limit: 2_097_152)
                     let package = try PluginSourceZIP.contents(in: data)
@@ -119,23 +120,48 @@ struct PluginSettingsView: View {
                             guard let wasm = package.wasm, InterfacePlugin.acceptsWasm(wasm) else {
                                 throw ToolError.message("此试用版仅接受已验证的文件统计模块。")
                             }
-                            pending = InterfacePackage(manifest: manifest, plugin: plugin, wasm: wasm)
+                            pending = InterfacePackage(manifest: manifest, plugin: plugin, wasm: wasm,
+                                                       source: sourceText)
                         } else {
                             guard package.wasm == nil else {
                                 throw ToolError.message("界面清单缺少 Wasm 运行方式。")
                             }
                             pending = nil
-                            enabledWasm = Data()
-                            installedManifest = manifest
+                            requestInstall(InterfacePackage(manifest: manifest, plugin: plugin, wasm: Data(),
+                                                            source: sourceText))
                         }
                     } else if package.wasm != nil {
                         throw ToolError.message("Wasm 插件需要界面清单 interface.json。")
                     }
-                    source = sourceText
+                    if package.interface == nil, let sourceText { source = sourceText }
                 }
                 error = nil
             } catch { self.error = error.localizedDescription }
         }
+        .alert("替换当前界面插件？", isPresented: Binding(
+            get: { replacement != nil },
+            set: { if !$0 { replacement = nil } }
+        ), presenting: replacement) { package in
+            Button("替换", role: .destructive) { install(package) }
+            Button("取消", role: .cancel) {}
+        } message: { package in
+            Text("启用 \(package.plugin.title) 后，当前界面插件将被替换。")
+        }
+    }
+
+    private func requestInstall(_ package: InterfacePackage) {
+        if interfacePlugin != nil && installedManifest != package.manifest {
+            replacement = package
+        } else {
+            install(package)
+        }
+    }
+
+    private func install(_ package: InterfacePackage) {
+        if installedManifest != package.manifest { filesOverride = "" }
+        enabledWasm = package.wasm
+        installedManifest = package.manifest
+        source = package.source ?? ""
     }
 }
 
@@ -162,6 +188,7 @@ struct InterfacePackage {
     let manifest: Data
     let plugin: InterfacePlugin
     let wasm: Data
+    var source: String? = nil
 }
 
 struct InterfacePackagePreview: View {
@@ -181,6 +208,7 @@ struct InterfacePackagePreview: View {
 
 struct InterfacePlugin: Decodable, Identifiable {
     static let storageKey = "installedInterfacePlugin"
+    static let sourceKey = "importedInterfacePluginSource"
     static let wasmKey = "installedInterfacePluginWasm"
 
     static func acceptsWasm(_ data: Data) -> Bool {
