@@ -199,6 +199,7 @@ async function port() {
       assert.equal(requests.length, 0, 'MiniWeb settings persistence must not call a model');
     }
     if (process.argv.includes('--tui')) {
+      await rpc('preferences_save', { carry_reasoning: true });
       assert.equal(process.platform, 'linux', 'real PTY test uses util-linux script');
       const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
       let output = '';
@@ -223,12 +224,12 @@ async function port() {
       await send('1', 'Applies to WebUI assistance');
       await send('2', 'Additional model usage');
       await send('2', 'Applies to WebUI assistance');
-      assert.equal((await rpc('preferences')).auto_suggestions, true);
+      await wait(async () => (await rpc('preferences')).auto_suggestions === true);
       await send('3', 'Shared with WebUI');
       await send('2', 'Hidden reasoning');
       await send('1', 'May increase input tokens');
       await send('2', 'Hidden reasoning');
-      assert.equal((await rpc('preferences')).carry_reasoning, false);
+      await wait(async () => (await rpc('preferences')).carry_reasoning === false);
       await send('3', 'Shared with WebUI');
       await send('7');
       await send('/', '/settings');
@@ -301,7 +302,7 @@ async function port() {
       await wait(() => output.includes('Codex'));
       await send('/settings\r', 'Shared with WebUI');
       await send('3', 'Providers and account');
-      await send('5', 'Shared with WebUI');
+      await send('\x1b', 'Shared with WebUI');
       await send('7');
       await send('/', '/settings');
       await send('\x7fcredential_check\r');

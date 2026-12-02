@@ -1254,9 +1254,11 @@ api.reasoning_effort = opt.reasoning_effort;api.style = opt.api_style;api.no_api
 router.add_dynamic(std::make_unique<PreviewTool>());
 auto design_reviewer=std::make_unique<DesignReviewTool>(api);auto* design_review=design_reviewer.get();router.add_dynamic(std::move(design_reviewer));
 while(!api.base_url.empty()&& api.base_url.back()== '/')api.base_url.pop_back();const bool interactive = opt.interactive || (opt.prompt.empty() && !opt.continue_turn);
+std::string active_provider = "cli";
 if(interactive&&!opt.json){bool explicit_provider=false;for(int i=1;i<argc;++i){std::string arg=argv[i];if(arg=="--")break;if(std::set<std::string>{"--provider","--base-url","--model","--api","--api-key-env","--no-api-key"}.count(arg))explicit_provider=true;}
   if(!explicit_provider&&getenv_or("CODEX_CPP_BASE_URL").empty()&&getenv_or("CODEX_CPP_MODEL").empty())try{
-    if(fs::exists(own_auth_path().parent_path()/"web-providers.json")){native_web::App saved(opt.root,native_web::executable(argv[0]),own_auth_path().parent_path(),opt,false);apply_settings_provider(saved,opt,api);}
+    if(fs::exists(own_auth_path().parent_path()/"web-providers.json")){native_web::App saved(opt.root,native_web::executable(argv[0]),own_auth_path().parent_path(),opt,false);apply_settings_provider(saved,opt,api);active_provider=saved.active;}
+    else if(opt.provider=="codex")active_provider="codex";
   }catch(const std::exception& e){std::cerr<<"[settings] "<<e.what()<<'\n';return 2;}
 }
 bool use_tui = false;if(interactive && !opt.json){const bool vt = enable_and_detect_vt();if(opt.ui_mode == UiMode::Tui && !vt){
@@ -1288,7 +1290,8 @@ bool plan_mode = false,design_mode=opt.design;std::string goal;std::string perso
 if(opt.images.size()>4){std::cerr<<"Maximum four images per turn.\n";return 2;}for(const auto& image:opt.images){ const fs::path file=image.is_absolute()?image:opt.root/image;auto url=image_data_url(file,err);
   if(!url){std::cerr<<"image "<<file<<": "<<err<<'\n';return 2;}pending_images.emplace_back(file.string(),std::move(*url));
 }
-std::map<std::string,Options> provider_profiles;
+struct ProviderProfile { Options options; std::string key, id; };
+std::map<std::string,ProviderProfile> provider_profiles;
 std::vector<ModelInfo> model_catalog;bool catalog_loaded=false;std::string model_err;
 auto load_catalog=[&](bool force)->bool{if(catalog_loaded && !force)return !model_catalog.empty();if(tui)tui->render("loading models...");std::string e;auto models=read_models(api,e);
   if(tui)tui->render();if(models){model_catalog=std::move(*models);catalog_loaded=true;model_err.clear();return true;}model_err=e;return !model_catalog.empty(); };
@@ -1516,11 +1519,15 @@ if(!interactive)return 0;std::vector<std::string> input_history;for(;;){std::str
     session=std::move(refreshed);project_memory=load_project_memory(opt.root);local_web.paused=false;
     say("Web service ended; terminal session reloaded.");
   } if(local_web.running()&&token!="/settings"&&token!="/web"&&token!="/quit"&&token!="/help"&&token!="/status"&&token!="/update"){say("WebUI is active; use it, or /web stop to resume terminal tasks.");continue;}
-if(token=="/settings"){
+if(token=="/settings" || (token=="/provider" && args.empty() && tui)){
     if(!tui){say("Settings require TUI mode (--ui tui), or open WebUI. No model request was made.");continue;}
-    if(!team_console)team_console=std::make_unique<TeamConsole>(argv[0]);
-    try{line=settings_console(*tui,opt,api,*team_console,native_web::executable(argv[0]));}
+    const bool full_settings = token=="/settings";
+    if(full_settings&&!team_console)team_console=std::make_unique<TeamConsole>(argv[0]);
+    const auto prior_id = active_provider;
+    try{line=settings_console(*tui,opt,api,full_settings?team_console.get():nullptr,native_web::executable(argv[0]),active_provider);}
     catch(const std::exception& e){say(std::string("Settings: ")+e.what(),true);continue;}
+    if(active_provider!=prior_id)
+      say("Provider set to "+opt.provider+" ("+api.model+"). Conversation retained; use /model to choose a model.");
     model_catalog.clear();catalog_loaded=false;model_err.clear();
     quota_job=std::future<QuotaResult>{};quota_brief.clear();quota_report.clear();quota_error.clear();quota_updated.clear();quota_tried=false;quota_status_visible=false;
     tui->set_quota_brief("");tui->set_status_details("");if(tui->pinned_status())tui->set_pinned_status(pin_text());
@@ -1559,29 +1566,29 @@ if(token == "/quit")break;if(token == "/help"){std::ostringstream h;for(const au
   if(token == "/provider"){
     std::string selected=args;
     const std::vector<std::string> names={"codex","openai","deepseek","custom"};
-    if(selected.empty()&&tui){
-      std::vector<std::string> labels={"codex — ChatGPT subscription","openai — OpenAI API","deepseek — DeepSeek API","custom — OpenAI-compatible endpoint"};
-      size_t current=0;for(size_t i=0;i<names.size();++i)if(names[i]==opt.provider){current=i;labels[i]+=" (current)";}
-      const int choice=tui->choose("Choose provider",labels,current);if(choice<0)continue;selected=names[static_cast<size_t>(choice)];
-    }
-    if(selected.empty()){say("Current provider: "+opt.provider+"\nUsage: /provider codex|openai|deepseek|custom\nCustom uses CODEX_CPP_BASE_URL, CODEX_CPP_MODEL and CODEX_CPP_API_KEY_ENV, or the initial CLI configuration.");continue;}
+    if(selected.empty()){say("Current provider: "+opt.provider+
+      "\nTo list, add or select saved providers, start codex-cpp --ui tui and enter /provider, or use WebUI > Settings > Providers."+
+      std::string("\nUsage: /provider codex|openai|deepseek|custom. Custom uses the initial CLI configuration or CODEX_CPP_BASE_URL, CODEX_CPP_MODEL and CODEX_CPP_API_KEY_ENV. Supply saved keys through the masked provider form."));continue;}
     if(std::find(names.begin(),names.end(),selected)==names.end()){say("Unknown provider. Choose codex, openai, deepseek or custom.",true);continue;}
     if(selected==opt.provider){say("Provider already set to "+selected);continue;}
     Options next;
     auto prior=provider_profiles.find(selected);
-    if(prior!=provider_profiles.end())next=prior->second;else{
+    if(prior!=provider_profiles.end())next=prior->second.options;else{
       next.provider=selected;std::string error;
       if(!configure_provider(next,error)){say(error,true);continue;}
     }
     // Cache only after validation; never carry one provider's credentials to another.
     opt.model=api.model;opt.reasoning_effort=api.reasoning_effort;
-    provider_profiles[opt.provider]=opt;
+    const std::string next_key = prior!=provider_profiles.end()?prior->second.key:getenv_or(next.api_key_env.c_str());
+    const std::string next_id = prior!=provider_profiles.end()?prior->second.id:"cli";
+    provider_profiles[opt.provider]={opt,api.api_key,active_provider};
+    active_provider=next_id;
     opt.provider=next.provider;opt.base_url=next.base_url;opt.model=next.model;
     opt.reasoning_effort=next.reasoning_effort;opt.api_style=next.api_style;
     opt.api_key_env=next.api_key_env;opt.no_api_key=next.no_api_key;
     api=ApiClient{};api.base_url=opt.base_url;api.model=opt.model;api.style=opt.api_style;
     api.reasoning_effort=opt.reasoning_effort;api.no_api_key=opt.no_api_key;
-    api.api_key=opt.no_api_key?"":getenv_or(opt.api_key_env.c_str());
+    api.api_key=opt.no_api_key?"":next_key;
     api.chatgpt_auth=opt.provider=="codex";api.wait_quota=api.chatgpt_auth&&opt.wait_quota;
     while(!api.base_url.empty()&&api.base_url.back()=='/')api.base_url.pop_back();
     // Dropping a detached task's future prevents an old quota result appearing later.

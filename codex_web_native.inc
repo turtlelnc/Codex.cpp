@@ -204,6 +204,9 @@ bool identifier(const std::string &s) {
   });
 }
 #include "codex_team_protocol.inc"
+static bool valid_reasoning_effort(const std::string& value) {
+  return std::set<std::string>{"", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}.count(value) != 0;
+}
 bool model_name(const std::string &s) {
   return s.size() <= 200 && std::all_of(s.begin(), s.end(), [](unsigned char c) {
            return std::isalnum(c) || std::string("._:/-").find(static_cast<char>(c)) != std::string::npos;
@@ -1006,6 +1009,7 @@ struct App {
       }
     throw std::runtime_error("Provider not found");
   }
+  bool follow_saved_provider = true;
   void use_provider(const std::string &id, bool persist = true) {
     require(!busy, "Wait for current task to finish");
     Options next;
@@ -1015,7 +1019,7 @@ struct App {
     next.max_steps = options.max_steps;
     next.output_reserve = options.output_reserve;
     std::map<std::string, std::string> keys;
-    display_model.clear();
+    std::string next_display_model;
     if (id != "codex") {
       J p;
       for (auto &item : registry.fields["providers"].items)
@@ -1031,18 +1035,21 @@ struct App {
         keys["MY_API_KEY"] = text(p, "key");
       auto models = field(p, "models", arr());
       if (!models.items.empty())
-        display_model = models.items[0].str();
-      next.model = display_model.empty() ? "default" : display_model;
+        next_display_model = models.items[0].str();
+      next.model = next_display_model.empty() ? "default" : next_display_model;
     }
     std::string why;
     require(configure_provider(next, why), why);
-    options = next;
-    secrets = std::move(keys);
-    active = id;
     if (persist) {
-      registry.fields["active"] = str(id);
-      atomic_save(registry_path, registry);
+      auto saved = registry;
+      saved.fields["active"] = str(id);
+      atomic_save(registry_path, saved);
+      registry = std::move(saved);
     }
+    options = std::move(next);
+    secrets = std::move(keys);
+    display_model = std::move(next_display_model);
+    active = id;
   }
   std::vector<std::string> agent_args(const std::string& step_override = "") {
     std::vector<std::string> args = {binary.u8string(), "--root",         workspace.root.u8string(),
@@ -1661,7 +1668,7 @@ struct App {
         const auto configuration=[&](){for(const auto& entry:registry.fields["providers"].items)if(text(entry,"id")==active)return entry;return obj();};
         const auto prior=configuration();
         auto saved=read_json(registry_path);require(saved.get("providers")&&saved.get("providers")->kind==J::Array,"Invalid saved providers");registry=std::move(saved);
-        if(op=="providers"&&active!="cli"){const auto selected=text(registry,"active","codex");
+        if(op=="providers"&&follow_saved_provider&&active!="cli"){const auto selected=text(registry,"active","codex");
           if(selected!=active)use_provider(selected,false);
           else if(json_dump(prior)!=json_dump(configuration())){
             const auto model=options.model,effort=options.reasoning_effort,display=display_model;
@@ -1671,6 +1678,11 @@ struct App {
       }
     }
     if (op == "providers") {
+      if (!follow_saved_provider && active != "cli" && active != "codex") {
+        const auto& entries = registry.fields["providers"].items;
+        if (std::none_of(entries.begin(), entries.end(), [&](const J& entry){return text(entry,"id")==active;}))
+          active = "cli";
+      }
       std::vector<J> result = {provider("codex")};
       if (active == "cli")
         result.push_back(provider("cli"));
@@ -1744,7 +1756,7 @@ struct App {
       }
       atomic_save(registry_path, registry);
       if (active == id)
-        use_provider(id);
+        use_provider(id,false);
       return obj({{"id", str(id)}});
     }
     require(!busy, "Wait for task completion");
@@ -1799,9 +1811,7 @@ struct App {
     }
     if (op == "reasoning") {
       auto effort = text(request, "effort");
-      require(std::set<std::string>{"", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
-                  .count(effort),
-              "Invalid reasoning effort");
+      require(valid_reasoning_effort(effort), "Invalid reasoning effort");
       options.reasoning_effort = effort == "none" ? "" : effort;
       return obj({{"updated", boolean(true)}});
     }
