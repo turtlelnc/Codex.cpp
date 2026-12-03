@@ -31,3 +31,9 @@ body { font: 16px/1.45 -apple-system, sans-serif; color: #24231e; overflow-wrap:
 .md-table table { border-collapse: collapse; width: max-content; }
 .md-table th, .md-table td { border: 1px solid #dcd8cd; padding: .35em .65em; }
 .md-table th { background: #ede9df; text-align: left; }
+
+.md-code { margin: .75em 0; border: 1px solid #dcd8cd; border-radius: 10px; overflow: hidden; background: #fffefa; }
+.md-code-header { display: flex; align-items: center; justify-content: space-between; gap: .6em; padding: .35em .75em; background: #ede9df; color: #554e44; font-size: .82em; }
+.md-code-header button { min-height: 32px; padding: .25em .5em; border: 0; border-radius: 5px; background: transparent; color: #8d402c; font: inherit; }
+.md-code-header button:focus-visible { outline: 2px solid currentColor; }
+.md-code pre { margin: 0; border-radius: 0; }

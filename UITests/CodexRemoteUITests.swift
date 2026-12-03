@@ -130,8 +130,13 @@ final class CodexRemoteUITests: XCTestCase {
             app.buttons["send-task"].tap()
         }
 
-        send("Create a note")
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
+        send("Create a note. " + String(repeating: "This sentence verifies long messages wrap in portrait. ", count: 4))
         XCTAssertTrue(allow.waitForExistence(timeout: 20))
+        capture("04-portrait-approval")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
         XCTAssertTrue(pending.waitForExistence(timeout: 8))
         let id = pending.value as? String
         XCTAssertFalse(id?.isEmpty ?? true)
@@ -143,6 +148,11 @@ final class CodexRemoteUITests: XCTestCase {
         allow.tap()
         waitUntilIdle(app)
 
+        let review = app.buttons["Review changes"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 15))
+        review.tap()
+        XCTAssertTrue(app.staticTexts["Untracked files"].waitForExistence(timeout: 12))
+        app.buttons["Back to conversation"].tap()
         app.buttons["workspace-inspector"].tap()
         let note = app.buttons["file-note.txt"]
         XCTAssertTrue(note.waitForExistence(timeout: 12))
@@ -155,7 +165,7 @@ final class CodexRemoteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Untracked files"].waitForExistence(timeout: 12))
         capture("06-changes")
         app.buttons["Terminal"].tap()
-        XCTAssertTrue(app.staticTexts["Latest tool output"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Tool output · Read only"].waitForExistence(timeout: 12))
         capture("10-terminal")
         app.buttons["Back to conversation"].tap()
 

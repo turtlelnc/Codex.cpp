@@ -242,8 +242,33 @@ struct InterfacePlugin: Decodable, Identifiable {
     let action: Action
     let rows: [Row]
 
+    private struct BundleManifest: Decodable {
+        struct UI: Decodable {
+            let title: String
+            let action: Action
+            let rows: [Row]
+        }
+        let api: Int
+        let id: String
+        let ui: UI
+    }
+
     static func decode(_ data: Data) throws -> Self {
-        let plugin = try JSONDecoder().decode(Self.self, from: data)
+        let decoder = JSONDecoder()
+        let plugin: Self
+        if let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["api"] != nil {
+            let bundle = try decoder.decode(BundleManifest.self, from: data)
+            let unsupported = ["wasm", "libraries", "services", "requires", "runtime", "commands",
+                               "actions", "events", "frontend", "mcp", "tools", "web"]
+            guard bundle.api == 1, unsupported.allSatisfy({ object[$0] == nil }) else {
+                throw ToolError.message("此版本仅支持 API 1 的声明式界面插件。")
+            }
+            plugin = Self(format: "codex.interface.v1", runtime: nil, id: bundle.id,
+                          title: bundle.ui.title, action: bundle.ui.action, rows: bundle.ui.rows)
+        } else {
+            plugin = try decoder.decode(Self.self, from: data)
+        }
         func validLabel(_ label: String) -> Bool { (1...80).contains(label.utf16.count) }
         guard plugin.format == "codex.interface.v1",
               plugin.runtime == nil || plugin.runtime == "wasm.file-lines.v1",
