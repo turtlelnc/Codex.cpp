@@ -57,6 +57,10 @@
       const base = '/plugin/' + bundle.id + '/';
       if (bundle.entry !== base + 'entry.js' || (bundle.style && bundle.style !== base + 'style.css'))
         throw Error('Invalid Plugin asset URL');
+      const version = /^[a-f0-9]{64}$/.test(bundle.review_sha256) ? '?v=' + bundle.review_sha256 : '';
+      const requires = ['builtin.web', ...(bundle.requires || [])];
+      for (const dependency of requires)
+        if (!modules.has(dependency)) throw Error('Plugin dependency missing: ' + dependency);
       const services = {}, effects = [];
       const scope = {
         ...context,
@@ -75,14 +79,14 @@
       const dispose = () => { for (const effect of effects.splice(0).reverse()) effect(); };
       try {
         if (bundle.style) {
-          const style = document.createElement('link'); style.rel = 'stylesheet'; style.href = bundle.style;
+          const style = document.createElement('link'); style.rel = 'stylesheet'; style.href = bundle.style + version;
           document.head.append(style); effects.push(() => style.remove());
         }
-        const entry = await import(bundle.entry);
+        const entry = await import(bundle.entry + version);
         if (typeof entry.default !== 'function') throw Error('Plugin Web entry must export default setup');
         const cleanup = await entry.default(Object.freeze(scope));
         if (cleanup) scope.onDispose(cleanup);
-        mount({ id: bundle.id, requires: ['builtin.web'], services, dispose });
+        mount({ id: bundle.id, requires, services, dispose });
         loaded.add(bundle.id);
       } catch (error) { dispose(); throw error; }
     }
