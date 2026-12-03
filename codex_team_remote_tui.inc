@@ -51,17 +51,17 @@ struct RemoteTeamConsole {
         rpc("remove",obj({{"username",str(names[static_cast<size_t>(selected)])}}));
     }
   }
-  void save_provider(TuiRenderer& ui,const J& old,bool personal){using namespace native_web;
-    auto name=ui.form_input("Provider name",text(old,"name"));if(!name)return;
-    auto url=ui.form_input("Provider API base URL",text(old,"base_url","https://api.openai.com"));if(!url)return;
-    int api=ui.choose("Provider API",{"Responses","Chat Completions"},text(old,"api")=="chat"?1:0);if(api<0)return;
+  std::string save_provider(TuiRenderer& ui,const J& old,bool personal){using namespace native_web;
+    auto name=ui.form_input("Provider name",text(old,"name"));if(!name)return {};
+    auto url=ui.form_input("Provider API base URL",text(old,"base_url","https://api.openai.com"));if(!url)return {};
+    int api=ui.choose("Provider API",{"Responses","Chat Completions"},text(old,"api")=="chat"?1:0);if(api<0)return {};
     std::string models;for(const auto& model:field(old,"models",arr()).items){if(!models.empty())models+=' ';models+=model.str();}
-    auto list=ui.form_input("Model IDs (space separated)",models);if(!list)return;
-    auto key=ui.form_input("API key (blank keeps existing key)",{},true);if(!key)return;
+    auto list=ui.form_input("Model IDs (space separated)",models);if(!list)return {};
+    auto key=ui.form_input(text(old,"id").empty()?"API key (blank for no key)":"API key (blank keeps existing key)",{},true);if(!key)return {};
     struct Wipe {std::string& value;~Wipe(){std::fill(value.begin(),value.end(),'\0');}} wipe{*key};
     J values=obj({{"id",str(text(old,"id"))},{"name",str(*name)},{"base_url",str(*url)},
       {"api",str(api==0?"responses":"chat")},{"models",str(*list)},{"key",str(*key)}});
-    rpc("provider_save",values,personal);
+    return text(rpc("provider_save",values,personal),"id");
   }
   void models(TuiRenderer& ui,bool personal,bool owner){using namespace native_web;
     const bool editable=personal||owner;
@@ -70,7 +70,13 @@ struct RemoteTeamConsole {
     if(editable)names.push_back("Add provider");names.push_back("Back");
     int selected=ui.settings_menu(!connection.connected()?"Providers and account":personal?"Personal models":"Shared models",editable?"Credentials stay with the Agent; secret inputs are masked.":"Only the project creator can configure shared credentials. You can use them.",names);
     if(selected<0||selected==static_cast<int>(names.size()-1))return;
-    if(static_cast<size_t>(selected)==providers.size()){save_provider(ui,obj(),personal);return;}
+    if(static_cast<size_t>(selected)==providers.size()){
+      const auto id = save_provider(ui,obj(),personal);
+      if (!connection.connected() && !id.empty() &&
+          ui.settings_menu("Provider saved","Use it now or keep the current provider.",{"Use provider now","Keep current provider"})==0)
+        rpc("provider_use",obj({{"id",str(id)}}),personal);
+      return;
+    }
     const auto provider=providers[static_cast<size_t>(selected)];const auto id=text(provider,"id");
     std::vector<std::string> actions={"Use provider","Choose model","Set reasoning effort"};
     if(editable&&!flag(provider,"builtin")){actions.push_back("Edit provider / replace API key");actions.push_back("Delete provider");actions.push_back("Clear API key");}
@@ -83,8 +89,8 @@ struct RemoteTeamConsole {
       if(choices.empty()&&id==text(catalog,"active")){auto result=rpc("models",obj(),personal);for(const auto& model:field(result,"models",arr()).items)choices.push_back(text(model,"id"));}
       choices.push_back("Enter model ID");int index=ui.choose("Choose model",choices);if(index<0)return;
       std::optional<std::string> model;if(index==static_cast<int>(choices.size()-1))model=ui.form_input("Model ID");else model=choices[static_cast<size_t>(index)];
-      if(model){rpc("provider_use",obj({{"id",str(id)}}),personal);rpc("model",obj({{"model",str(*model)}}),personal);}
-    }else if(action==2){auto effort=ui.form_input("Reasoning effort (blank uses default)");if(effort){rpc("provider_use",obj({{"id",str(id)}}),personal);rpc("reasoning",obj({{"effort",str(*effort)}}),personal);}}
+      if(model){require(model_name(*model),"Invalid model name");rpc("provider_use",obj({{"id",str(id)}}),personal);rpc("model",obj({{"model",str(*model)}}),personal);}
+    }else if(action==2){auto effort=ui.form_input("Reasoning effort (blank uses default)");if(effort){require(valid_reasoning_effort(*effort),"Invalid reasoning effort");rpc("provider_use",obj({{"id",str(id)}}),personal);rpc("reasoning",obj({{"effort",str(*effort)}}),personal);}}
     else if(flag(provider,"builtin")){rpc("provider_use",obj({{"id",str(id)}}),personal);enqueue(ui,"login",obj(),personal);}
     else if(action==3){save_provider(ui,provider,personal);}
     else if(action==4){if(confirm(ui,"Delete provider?",text(provider,"name")))rpc("provider_delete",obj({{"id",str(id)}}),personal);}

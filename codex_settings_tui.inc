@@ -19,11 +19,22 @@ static J save_preferences(const fs::path& home,const fs::path& root,const std::s
 // The local settings console uses the exact same RPC validation/storage as WebUI.
 // No HTTP listener, model request or plugin loading is needed to open settings.
 struct LocalModelSettings : RemoteTeamConsole {
-  native_web::App& application;bool login_requested=false;
+  native_web::App& application;
+  bool login_requested=false, changed=false;
   explicit LocalModelSettings(native_web::App& value):application(value){}
   J rpc(const std::string& op,J values=native_web::obj(),bool=false)override{
-    if(op=="provider_use"&&native_web::text(values,"id")=="cli"){native_web::require(application.active=="cli","Startup provider is no longer active");return native_web::obj({{"active",native_web::str("cli")}});}
-    values.fields["op"]=native_web::str(op);return application.rpc(values);
+    using namespace native_web;
+    const auto id = text(values,"id");
+    if (op == "provider_use" && id == "cli") {
+      require(application.active == "cli","Startup provider is no longer active");
+      return obj({{"active",str("cli")}});
+    }
+    const bool updates_live_provider = op == "provider_use" || op == "model" || op == "reasoning" ||
+      ((op == "provider_save" || op == "provider_delete") && id == application.active);
+    values.fields["op"]=str(op);
+    auto result = application.rpc(values);
+    changed = changed || updates_live_provider;
+    return result;
   }
   J enqueue(TuiRenderer&,const std::string& op,J=native_web::obj(),bool=false)override{
     native_web::require(op=="login","Only device login is available from local model settings");login_requested=true;return native_web::obj();
@@ -38,14 +49,30 @@ static void apply_settings_provider(const native_web::App& app,Options& options,
   api.chatgpt_auth=next.provider=="codex";api.wait_quota=api.chatgpt_auth&&options.wait_quota;
   while(!api.base_url.empty()&&api.base_url.back()=='/')api.base_url.pop_back();
 }
-static std::string settings_console(TuiRenderer& ui,Options& options,ApiClient& api,TeamConsole& team,const fs::path& binary){
+static std::string settings_console(TuiRenderer& ui,Options& options,ApiClient& api,TeamConsole* team,const fs::path& binary,std::string& active_provider){
   using namespace native_web;
-  options.model=api.model;options.reasoning_effort=api.reasoning_effort;
-  App application(options.root,binary,own_auth_path().parent_path(),options,true);
+  auto current = options;
+  current.model = api.model;
+  current.reasoning_effort = api.reasoning_effort;
+  App application(options.root,binary,own_auth_path().parent_path(),current,true);
+  application.active = active_provider;
+  application.follow_saved_provider = false;
   // Saved credentials need not exist in the environment. A cancelled menu must
   // retain the live credential just as it retains the selected model.
   if(!options.no_api_key&&!options.api_key_env.empty())application.secrets[options.api_key_env]=api.api_key;
   LocalModelSettings models(application);
+  const auto providers = [&]() -> std::string {
+    models.changed = false;
+    models.models(ui,false,true);
+    if (models.changed) {
+      apply_settings_provider(application,options,api);
+      active_provider = application.active;
+      ui.set_provider(options.provider);
+      ui.set_model(api.model,api.reasoning_effort);
+    }
+    return models.login_requested ? "/login" : "";
+  };
+  if (!team) return providers();
   for(;;){try{
     int section=ui.settings_menu("Settings","Shared with WebUI for this local profile and workspace. No model usage to open settings.",
       {"General / assistance","Models and reasoning","Providers and account","Team","Plugins","About / data and updates","Back"});
@@ -62,8 +89,8 @@ static std::string settings_console(TuiRenderer& ui,Options& options,ApiClient& 
         if(ui.settings_menu(entry.label,entry.help,{"Cancel",flag(values,entry.key)?"Turn off":"Turn on"})==1)
           application.rpc(obj({{"op",str("preferences_save")},{entry.key,boolean(!flag(values,entry.key))}}));
       }
-    }else if(section==2){models.models(ui,false,true);apply_settings_provider(application,options,api);ui.set_provider(options.provider);ui.set_model(api.model,api.reasoning_effort);if(models.login_requested)return "/login";}
-    else if(section==3)team.open(ui);
+    }else if(section==2){auto command=providers();if(!command.empty())return command;}
+    else if(section==3)team->open(ui);
     else if(section==4){std::string body="Native plugins run with host process permissions. This screen never loads or enables code. Restart is required to change startup modules.\n\n";for(const auto& service:plugin_runtime().inspect())body+=service.name+" -> "+service.owner+"\n";RemoteTeamConsole::view(ui,"Plugin services",body);}
     else {int action=ui.settings_menu("About / data and updates","Profile: "+own_auth_path().parent_path().u8string()+"\nWorkspace: "+options.root.u8string()+"\nPreferences are shared with local WebUI. Remote account/project settings remain on their server. Updating requires explicit installation confirmation.",{"Open WebUI","Update status","Check updates","Third-party licenses","Back"});
       if(action==0)return "/web";if(action==1)return "/update status";if(action==2)return "/update check";if(action==3)RemoteTeamConsole::view(ui,"Licenses",std::string(codex_resource("licenses")));}
