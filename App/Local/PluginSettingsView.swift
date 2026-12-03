@@ -260,7 +260,7 @@ struct InterfacePlugin: Decodable, Identifiable {
            object["api"] != nil {
             let bundle = try decoder.decode(BundleManifest.self, from: data)
             let unsupported = ["wasm", "libraries", "services", "requires", "runtime", "commands",
-                               "actions", "events", "frontend", "mcp", "tools"]
+                               "actions", "events", "frontend", "mcp", "tools", "web"]
             guard bundle.api == 1, unsupported.allSatisfy({ object[$0] == nil }) else {
                 throw ToolError.message("此版本仅支持 API 1 的声明式界面插件。")
             }

@@ -183,6 +183,14 @@ struct CodexPrototypeApp: App {
     }
 
     #if DEBUG
+    private var interfaceTestManifest: Data? {
+        if let fixture = ProcessInfo.processInfo.environment["CODEX_TEST_INTERFACE_MANIFEST"] {
+            return Data(fixture.utf8)
+        }
+        guard let resource = Bundle.main.url(forResource: "file-statistics", withExtension: "json") else { return nil }
+        return try? Data(contentsOf: resource)
+    }
+
     @State private var mathFixtureDraft = ""
     #endif
 
@@ -210,8 +218,7 @@ struct CodexPrototypeApp: App {
             let _ = defaults.set(InterfacePlugin.fingerprint(manifest), forKey: InterfacePlugin.filesOverrideKey)
             RemoteAgentView().defaultAppStorage(defaults).environment(\.localDefaults, defaults)
         } else if ProcessInfo.processInfo.arguments.contains("--test-interface-plugin"),
-           let resource = Bundle.main.url(forResource: "file-statistics", withExtension: "json"),
-           let data = try? Data(contentsOf: resource),
+           let data = interfaceTestManifest,
            let plugin = try? InterfacePlugin.decode(data) {
             let file = FileManager.default.temporaryDirectory.appending(path: "interface-plugin-sample.txt")
             let _ = try? Data("A\nB".utf8).write(to: file)

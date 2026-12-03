@@ -124,8 +124,23 @@ final class CodexLocalAgentUITests: XCTestCase {
 
     @MainActor
     func testInterfacePluginStatisticsAndRecount() {
+        checkInterfacePluginStatistics()
+    }
+
+    @MainActor
+    func testAPI1InterfacePluginStatisticsAndRecount() {
+        checkInterfacePluginStatistics(manifest: """
+        {"api":1,"id":"fixture-lines","ui":{"title":"File statistics",
+          "action":{"id":"recount","label":"重新计算","operation":"file.statistics"},
+          "rows":[{"metric":"bytes","label":"Bytes"},{"metric":"lines","label":"Lines"}]}}
+        """)
+    }
+
+    @MainActor
+    private func checkInterfacePluginStatistics(manifest: String? = nil) {
         let app = XCUIApplication()
         app.launchArguments = ["--test-interface-plugin"]
+        if let manifest { app.launchEnvironment["CODEX_TEST_INTERFACE_MANIFEST"] = manifest }
         app.launch()
         let allow = app.buttons["授权读取并计算"]
         XCTAssertTrue(allow.waitForExistence(timeout: 15))
