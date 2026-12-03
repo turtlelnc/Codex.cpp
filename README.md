@@ -2,7 +2,7 @@
 
 远程 Agent 的连接方式、协议、签名和验收见 [远程首版说明](REMOTE.md)。下方保留离线实验台及原型的复跑记录。
 
-在 iPadOS App 内使用 patched wasm3 解释 LLVM Wasm，编译 C++、链接 Wasm 插件，然后用独立的解释器实例测试一次性授权。工程使用系统 SwiftUI 控件，最低部署目标 iPadOS 17。完整依赖已经在目录内，来源与摘要见 [DEPENDENCIES.md](DEPENDENCIES.md)。
+在 iPadOS App 内使用 patched wasm3 解释 LLVM Wasm，编译 C++、链接 Wasm 插件，然后用独立的解释器实例测试一次性授权。工程使用系统 SwiftUI 控件，最低部署目标 iPadOS 18。完整依赖已经在目录内，来源与摘要见 [DEPENDENCIES.md](DEPENDENCIES.md)。
 
 ## 构建与复跑
 

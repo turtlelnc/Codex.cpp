@@ -1,6 +1,6 @@
 # Codex for iOS design implementation
 
-Reference is the [Core flows board](https://www.figma.com/design/3YFaKBbRgePIa3WUGy7Pyz?node-id=1-140), designed in light mode at 390 × 844. The app targets iOS and iPadOS 17 or higher. It uses the existing authenticated Codex.cpp team API and the existing offline Wasm lab.
+Reference is the [Core flows board](https://www.figma.com/design/3YFaKBbRgePIa3WUGy7Pyz?node-id=1-140), designed in light mode at 390 × 844. The app targets iOS and iPadOS 18 or higher. It uses the existing authenticated Codex.cpp team API and the existing offline Wasm lab.
 
 The phone uses the reference's project → session → conversation structure. Workspace inspection opens Files, Changes, or Terminal from the conversation. A wide iPad uses a fixed-width project sidebar and a centered reading column. Project names, files, tool calls, session history, provider models, pending approvals, and errors are supplied by the device or server.
 

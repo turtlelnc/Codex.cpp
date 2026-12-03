@@ -167,8 +167,8 @@ struct RemoteAgentView: View {
             }
         }
         #endif
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase == .active && localFolder == nil) {
+            guard scenePhase == .active, localFolder == nil else { return }
             while !Task.isCancelled {
                 await model.refresh()
                 let active = model.snapshot?.busy == true || model.latestJob?.active == true
@@ -422,7 +422,7 @@ struct RemoteAgentView: View {
                         if !state.streaming.isEmpty {
                             ChatMessage(text: state.streaming, user: false, viewport: viewport.size.width)
                         }
-                        if state.rows.contains(where: { row in row.output.flatMap(exitCode).map { $0 != 0 } == true }) {
+                        if state.rows.contains(where: { row in row.output.flatMap(exitCode) == 0 }) {
                             Button { inspector = InspectorRoute(tab: .changes) } label: {
                                 HStack {
                                     WorkspaceIcon(name: "File")
@@ -439,6 +439,7 @@ struct RemoteAgentView: View {
                     }
                     .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: state.rows.count) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
                 .onChange(of: state.streaming) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
                 .onChange(of: state.session) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
