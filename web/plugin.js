@@ -57,6 +57,9 @@
       const base = '/plugin/' + bundle.id + '/';
       if (bundle.entry !== base + 'entry.js' || (bundle.style && bundle.style !== base + 'style.css'))
         throw Error('Invalid Plugin asset URL');
+      const requires = ['builtin.web', ...(bundle.requires || [])];
+      for (const dependency of requires)
+        if (!modules.has(dependency)) throw Error('Plugin dependency missing: ' + dependency);
       const services = {}, effects = [];
       const scope = {
         ...context,
@@ -82,7 +85,7 @@
         if (typeof entry.default !== 'function') throw Error('Plugin Web entry must export default setup');
         const cleanup = await entry.default(Object.freeze(scope));
         if (cleanup) scope.onDispose(cleanup);
-        mount({ id: bundle.id, requires: ['builtin.web'], services, dispose });
+        mount({ id: bundle.id, requires, services, dispose });
         loaded.add(bundle.id);
       } catch (error) { dispose(); throw error; }
     }

@@ -5,7 +5,7 @@
 #include <dlfcn.h>
 #endif
 struct PluginToolDefinition{std::string service,spec,name;bool mutates=true;};
-struct PluginWebModule{std::string id,entry,style;fs::path root;};
+struct PluginWebModule{std::string id,entry,style;fs::path root;std::vector<std::string> dependencies;};
 static std::vector<PluginToolDefinition> plugin_tools;
 static std::vector<PluginWebModule> plugin_web_modules;
 struct PluginLibrary{
@@ -99,7 +99,7 @@ static void plugin_load_manifest(const fs::path& path){
   std::optional<PluginWebModule> web;
   if(auto definition=manifest->get("web")){auto entry=plugin_text(*definition,"entry");auto style=plugin_string(*definition,"style");
     for(const auto& file:{entry,style})if(!file.empty()&&(!within_root(root,root/fs::u8path(file))||!fs::is_regular_file(root/fs::u8path(file),ec)||ec))throw std::runtime_error("Plugin Web asset escapes bundle or is missing");
-    if(fs::u8path(entry).extension()!=".js"&&fs::u8path(entry).extension()!=".mjs")throw std::runtime_error("Plugin Web entry must be JavaScript");if(!style.empty()&&fs::u8path(style).extension()!=".css")throw std::runtime_error("Plugin Web style must be CSS");web=PluginWebModule{id,entry,style,root};
+    if(fs::u8path(entry).extension()!=".js"&&fs::u8path(entry).extension()!=".mjs")throw std::runtime_error("Plugin Web entry must be JavaScript");if(!style.empty()&&fs::u8path(style).extension()!=".css")throw std::runtime_error("Plugin Web style must be CSS");web=PluginWebModule{id,entry,style,root,module.dependencies};
   }
   plugin_runtime().mount(std::move(module));
   plugin_tools.insert(plugin_tools.end(),tools.begin(),tools.end());if(web)plugin_web_modules.push_back(*web);
@@ -115,4 +115,20 @@ public:explicit PluginTool(PluginToolDefinition definition):definition_(std::mov
     return {plugin_integer(result,"exit_code"),plugin_text(result,"output")};
   }
 };
-static Json plugin_web_catalog(){Json out;out.kind=Json::Array;for(const auto& module:plugin_web_modules)out.items.push_back(plugin_object({{"id",plugin_string(module.id)},{"entry",plugin_string("/plugin/"+module.id+"/entry.js")},{"style",plugin_string(module.style.empty()?"":"/plugin/"+module.id+"/style.css")}}));return out;}
+static Json plugin_web_catalog(){
+  Json out;out.kind=Json::Array;
+  std::set<std::string> web_ids;
+  for(const auto& module:plugin_web_modules)web_ids.insert(module.id);
+  for(const auto& module:plugin_web_modules){
+    Json dependencies;dependencies.kind=Json::Array;
+    for(const auto& id:module.dependencies)
+      if(web_ids.count(id))dependencies.items.push_back(plugin_string(id));
+    out.items.push_back(plugin_object({
+      {"id",plugin_string(module.id)},
+      {"entry",plugin_string("/plugin/"+module.id+"/entry.js")},
+      {"style",plugin_string(module.style.empty()?"":"/plugin/"+module.id+"/style.css")},
+      {"requires",dependencies}
+    }));
+  }
+  return out;
+}
