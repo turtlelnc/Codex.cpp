@@ -190,6 +190,8 @@ final class CodexLocalAgentUITests: XCTestCase {
 
     @MainActor
     func testChatRendersBundledMathMarkdown() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
         let app = XCUIApplication()
         app.launchArguments = ["--test-chat-math"]
         app.launch()

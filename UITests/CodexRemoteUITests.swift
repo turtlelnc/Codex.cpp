@@ -130,8 +130,13 @@ final class CodexRemoteUITests: XCTestCase {
             app.buttons["send-task"].tap()
         }
 
-        send("Create a note")
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
+        send("Create a note. " + String(repeating: "This sentence verifies long messages wrap in portrait. ", count: 4))
         XCTAssertTrue(allow.waitForExistence(timeout: 20))
+        capture("04-portrait-approval")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
         XCTAssertTrue(pending.waitForExistence(timeout: 8))
         let id = pending.value as? String
         XCTAssertFalse(id?.isEmpty ?? true)
