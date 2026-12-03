@@ -290,7 +290,7 @@ final class LocalCodexClient: LocalModelTransport {
 
     @MainActor func complete(messages: [[String: Any]], tools: [[String: Any]],
                              onDelta: (String) -> Void, onTool: (Int, String) -> Void) async throws -> AgentCompletion {
-        let credentials = try await CodexAuth.access()
+        var credentials = try await CodexAuth.access()
         let (instructions, input) = Self.convert(messages)
         let body: [String: Any] = [
             "model": model,
@@ -303,23 +303,35 @@ final class LocalCodexClient: LocalModelTransport {
             "store": false
         ]
         let data = try JSONSerialization.data(withJSONObject: body)
-        var headers = CodexAuthAPI.codexHeaders(credentials, accept: "text/event-stream")
-        headers["Content-Type"] = "application/json"
-        var request = URLRequest(url: CodexAuthAPI.responsesURL)
-        request.httpMethod = "POST"
-        request.httpBody = data
-        request.timeoutInterval = 1800
-        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        func makeRequest(_ credentials: CodexCredentials) -> URLRequest {
+            var headers = CodexAuthAPI.codexHeaders(credentials, accept: "text/event-stream")
+            headers["Content-Type"] = "application/json"
+            var request = URLRequest(url: CodexAuthAPI.responsesURL)
+            request.httpMethod = "POST"
+            request.httpBody = data
+            request.timeoutInterval = 1800
+            for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+            return request
+        }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 1800
         configuration.timeoutIntervalForResource = 1830
         let session = URLSession(configuration: configuration, delegate: DirectRequests(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw CodexAuthError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw CodexAuthError.http(http.statusCode) }
-        return try await Self.parseStream(bytes, onDelta: onDelta, onTool: onTool)
+        for attempt in 0...1 {
+            let (bytes, response) = try await session.bytes(for: makeRequest(credentials))
+            guard let http = response as? HTTPURLResponse else { throw CodexAuthError.invalidResponse }
+            if http.statusCode == 401, attempt == 0 {
+                credentials = try await CodexAuthAPI.refresh(credentials)
+                try Task.checkCancellation()
+                try CodexAuthStore.save(credentials)
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else { throw CodexAuthError.http(http.statusCode) }
+            return try await Self.parseStream(bytes, onDelta: onDelta, onTool: onTool)
+        }
+        throw CodexAuthError.http(401)
     }
 
     private static func convert(_ messages: [[String: Any]]) -> (String, [[String: Any]]) {
