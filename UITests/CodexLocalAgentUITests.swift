@@ -208,8 +208,13 @@ final class CodexLocalAgentUITests: XCTestCase {
         let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["Paste", "粘贴"])).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5))
         paste.tap()
-        XCTAssertEqual((draft.value as? String)?.trimmingCharacters(in: .newlines),
-                       "int main() {\n    return 0;\n}")
+        let pasted = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                (draft.value as? String)?.trimmingCharacters(in: .newlines) == "int main() {\n    return 0;\n}"
+            },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [pasted], timeout: 8), .completed)
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Chat layout with formulas"
         screenshot.lifetime = .keepAlways

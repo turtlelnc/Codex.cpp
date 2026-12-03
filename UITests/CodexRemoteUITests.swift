@@ -165,7 +165,7 @@ final class CodexRemoteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Untracked files"].waitForExistence(timeout: 12))
         capture("06-changes")
         app.buttons["Terminal"].tap()
-        XCTAssertTrue(app.staticTexts["Latest tool output"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Tool output · Read only"].waitForExistence(timeout: 12))
         capture("10-terminal")
         app.buttons["Back to conversation"].tap()
 
