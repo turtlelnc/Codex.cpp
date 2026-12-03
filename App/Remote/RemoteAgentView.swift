@@ -51,14 +51,13 @@ struct RemoteAgentView: View {
                     if page == .projects || model.project == nil { projects }
                     else { remoteWorkspace }
                 }
-                .frame(maxWidth: page == .conversation || model.snapshot?.busy == true ? .infinity : 680)
+                .frame(maxWidth: page == .conversation ? 760 : 680)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(WorkspaceDesign.paper.ignoresSafeArea())
         .foregroundStyle(WorkspaceDesign.ink)
         .tint(WorkspaceDesign.accent)
-        .preferredColorScheme(.light)
         .sheet(isPresented: $showServers) {
             NavigationStack { connectionForm.toolbar { Button("Close") { showServers = false } } }
         }
@@ -403,7 +402,7 @@ struct RemoteAgentView: View {
                         ForEach(state.rows) { row in
                             if row.kind == "tool" {
                                 let code = row.output.flatMap(exitCode)
-                                ConversationToolRow(id: "workspace-tool-log", title: row.text,
+                                ConversationToolRow(id: "workspace-tool-log-\(row.id)", title: row.text,
                                                     summary: code.map { "Exit \($0)" } ??
                                                         (row.output == nil ? "Running" : "Output available"),
                                                     details: row.details, failed: code.map { $0 != 0 } == true) {

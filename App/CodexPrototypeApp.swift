@@ -179,7 +179,7 @@ struct CodexPrototypeApp: App {
     #endif
 
     var body: some Scene {
-        WindowGroup { launchView }
+        WindowGroup { launchView.preferredColorScheme(.light) }
     }
 
     @ViewBuilder private var launchView: some View {

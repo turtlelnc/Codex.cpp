@@ -17,6 +17,7 @@ struct MathMarkdownView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(context.coordinator, name: "chatHeight")
+        configuration.userContentController.add(context.coordinator, name: "chatCopyCode")
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.accessibilityIdentifier = "chat-math-message"
         web.isOpaque = false
@@ -41,6 +42,7 @@ struct MathMarkdownView: UIViewRepresentable {
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "chatHeight")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "chatCopyCode")
         web.navigationDelegate = nil
     }
 
@@ -64,6 +66,13 @@ struct MathMarkdownView: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true else { return }
+            if message.name == "chatCopyCode" {
+                guard let code = message.body as? String else { return }
+                UIPasteboard.general.string = code
+                return
+            }
+            guard message.name == "chatHeight" else { return }
             guard let value = message.body as? NSNumber, value.doubleValue.isFinite, value.doubleValue > 0 else { return }
             let measured = max(20, ceil(value.doubleValue))
             if height.wrappedValue != measured { height.wrappedValue = measured }

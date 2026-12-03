@@ -875,6 +875,8 @@ struct LocalAgentView: View {
                         Color.clear.frame(height: 1).id("local-agent-bottom")
                     }
                     .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(TapGesture().onEnded { composing = false })
@@ -959,7 +961,7 @@ struct LocalAgentView: View {
         } else if row.title == "Stopped" {
             Text(verbatim: row.text).font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
         } else {
-            ConversationToolRow(id: "local-tool-log", title: row.title,
+            ConversationToolRow(id: "local-tool-log-\(row.id)", title: row.title,
                                 summary: toolSummary(row.text), details: row.text,
                                 failed: toolFailed(row.text))
         }
