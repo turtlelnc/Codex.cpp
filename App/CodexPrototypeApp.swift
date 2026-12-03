@@ -182,6 +182,10 @@ struct CodexPrototypeApp: App {
         WindowGroup { launchView.preferredColorScheme(.light) }
     }
 
+    #if DEBUG
+    @State private var mathFixtureDraft = ""
+    #endif
+
     @ViewBuilder private var launchView: some View {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--test-wasm-interface-package"),
@@ -230,10 +234,27 @@ struct CodexPrototypeApp: App {
                         \(a^2+b^2=c^2\)
 
                         \[ \sqrt{2} \]
+
+                        | Input | Output |
+                        | --- | --- |
+                        | 1 | 2 |
+
+                        ```cpp
+                        int main() {
+                            return 0;
+                        }
+                        ```
                         """#, user: false, viewport: viewport.size.width)
                     }.padding(24)
                 }
-            }.background(WorkspaceDesign.paper)
+            }
+            .safeAreaInset(edge: .bottom) {
+                TextField("Paste copied code", text: $mathFixtureDraft, axis: .vertical)
+                    .accessibilityIdentifier("math-copy-draft")
+                    .padding()
+                    .background(WorkspaceDesign.card)
+            }
+            .background(WorkspaceDesign.paper)
         } else if let folder = localFixtureFolder {
             let suite = UserDefaults(suiteName: "codex.local-test." + folder.lastPathComponent) ?? .standard
             let _ = configureSharedAgentFixture(folder: folder, defaults: suite)

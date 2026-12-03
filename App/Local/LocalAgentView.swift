@@ -456,7 +456,7 @@ private final class LocalAgentModel: ObservableObject {
                             pluginID = plugin.id
                             result = "Added the \(plugin.id) panel to chat. No file has been selected or read."
                         } else {
-                            if ["write_file", "pack_plugin", "build_cpp", "run_program"].contains(call.name) {
+                            if ["write_file", "pack_plugin"].contains(call.name) {
                                 await beforeWrite()
                                 try Task.checkCancellation()
                             }

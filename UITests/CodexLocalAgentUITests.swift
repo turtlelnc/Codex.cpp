@@ -181,6 +181,18 @@ final class CodexLocalAgentUITests: XCTestCase {
         let web = app.webViews["chat-math-message"]
         XCTAssertTrue(web.waitForExistence(timeout: 15))
         XCTAssertTrue(web.staticTexts["Math layout"].waitForExistence(timeout: 15))
+        let copy = web.buttons["复制代码"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 10))
+        if !copy.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        copy.tap()
+        let draft = app.descendants(matching: .any).matching(identifier: "math-copy-draft").firstMatch
+        XCTAssertTrue(draft.exists)
+        draft.press(forDuration: 1)
+        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["Paste", "粘贴"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertEqual((draft.value as? String)?.trimmingCharacters(in: .newlines),
+                       "int main() {\n    return 0;\n}")
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Chat layout with formulas"
         screenshot.lifetime = .keepAlways

@@ -143,6 +143,11 @@ final class CodexRemoteUITests: XCTestCase {
         allow.tap()
         waitUntilIdle(app)
 
+        let review = app.buttons["Review changes"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 15))
+        review.tap()
+        XCTAssertTrue(app.staticTexts["Untracked files"].waitForExistence(timeout: 12))
+        app.buttons["Back to conversation"].tap()
         app.buttons["workspace-inspector"].tap()
         let note = app.buttons["file-note.txt"]
         XCTAssertTrue(note.waitForExistence(timeout: 12))

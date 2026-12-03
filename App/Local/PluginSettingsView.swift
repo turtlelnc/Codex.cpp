@@ -259,8 +259,9 @@ struct InterfacePlugin: Decodable, Identifiable {
         if let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
            object["api"] != nil {
             let bundle = try decoder.decode(BundleManifest.self, from: data)
-            guard bundle.api == 1, object["wasm"] == nil, object["libraries"] == nil,
-                  object["services"] == nil, object["requires"] == nil else {
+            let unsupported = ["wasm", "libraries", "services", "requires", "runtime", "commands",
+                               "actions", "events", "frontend", "mcp", "tools"]
+            guard bundle.api == 1, unsupported.allSatisfy({ object[$0] == nil }) else {
                 throw ToolError.message("此版本仅支持 API 1 的声明式界面插件。")
             }
             plugin = Self(format: "codex.interface.v1", runtime: nil, id: bundle.id,

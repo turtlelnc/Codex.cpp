@@ -421,7 +421,7 @@ struct RemoteAgentView: View {
                         if !state.streaming.isEmpty {
                             ChatMessage(text: state.streaming, user: false, viewport: viewport.size.width)
                         }
-                        if state.rows.contains(where: { row in row.output.flatMap(exitCode) == 0 }) {
+                        if state.rows.contains(where: showsReviewAfterTool) {
                             Button { inspector = InspectorRoute(tab: .changes) } label: {
                                 HStack {
                                     WorkspaceIcon(name: "File")
@@ -444,6 +444,11 @@ struct RemoteAgentView: View {
                 .onChange(of: state.session) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
             }
         }
+    }
+
+    private func showsReviewAfterTool(_ row: TeamRow) -> Bool {
+        guard row.kind == "tool", let output = row.output else { return false }
+        return exitCode(output) == 0 || (row.text == "write_file" && output.hasPrefix("OK: wrote "))
     }
 
     private func exitCode(_ output: String) -> Int? {
