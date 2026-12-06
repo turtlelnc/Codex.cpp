@@ -414,3 +414,7 @@ codex-cpp --plugin-reviewed /absolute/isolated.json SHA256 web --root /absolute/
 撤销持久授权，随后 WebUI 会在下次读取时再次请求许可。
 旧版服务覆盖、WebUI 脚本、插件附带 MCP 和前端仍沿用原有信任模式，
 不可与隔离清单混用。只对完全信任的插件使用旧版入口。
+
+### 彩蛋
+
+你要是真的很闲且看到这里了，还有个好玩的东西：[超级单文件版本的·真Codex.cpp](https://github.com/turtlelnc/Codex.cpp/tree/codex/standalone-fix)
