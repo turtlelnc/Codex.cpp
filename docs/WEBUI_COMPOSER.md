@@ -26,3 +26,9 @@ WebUI 把模式作为该任务的字段交给服务端。服务端通过 `--desi
 `tests/webui_quality_test.cjs` 覆盖键盘滚动、插件筛选/插入、邮箱和空结果、Design 开关和 plan 请求字段，以及原有输入和交互回归。
 
 `node tests/webui_design_test.cjs /path/to/codex-cpp` 使用真实 C++ 服务及本地 HTTP 模型桩，验证插件目录和引用上下文、可写 Design 审阅、只读 plan、模式绑定重试和普通模式隔离；不调用外部或付费模型。
+
+### Design 验收参考
+
+Design 模式与独立源码审查使用同一组精简检查项，按项目实际支持的平台选择。截图可用于检查布局和层级。键盘焦点、减少动效、触控与软键盘行为需要交互验证，并记录未能执行的检查。
+
+检查项参考 turtlelnc 的 [Design Standards](https://github.com/turtlelnc/design-standards/tree/bb0b24dd93dd8ad28c0db940d701e33047740befbfa134ecd12adb57fea488b7)（MIT）。
