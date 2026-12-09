@@ -19,6 +19,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -724,9 +725,9 @@ struct Socket {
   Socket& operator=(const Socket&) = delete;
 };
 
-inline bool wait_fd(int fd, bool write, int timeout_ms) {
+inline bool wait_fd(decltype(Socket::fd) fd, bool write, int timeout_ms) {
 #if defined(_WIN32)
-  WSAPOLLFD p{}; p.fd = static_cast<SOCKET>(fd); p.events = write ? POLLOUT : POLLIN;
+  WSAPOLLFD p{}; p.fd = fd; p.events = write ? POLLOUT : POLLIN;
   return WSAPoll(&p, 1, timeout_ms) > 0 && (p.revents & (write ? (POLLOUT|POLLERR|POLLHUP) : (POLLIN|POLLERR|POLLHUP)));
 #else
   pollfd p{fd, short(write ? POLLOUT : POLLIN), 0};
@@ -770,7 +771,7 @@ inline bool connect_tcp(Socket& sock, const std::string& host, const std::string
     if (rc == 0) return true;
     while (std::chrono::steady_clock::now() < deadline) {
       if (cancelled && cancelled()) { err = "Interrupted"; sock.close(); return false; }
-      if (wait_fd(int(sock.fd), true, 100)) {
+      if (wait_fd(sock.fd, true, 100)) {
         int so_err = 0; socklen_t sl = sizeof so_err;
         ::getsockopt(sock.fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &sl);
         if (so_err == 0) return true;
@@ -790,9 +791,10 @@ inline bool send_raw(Socket& sock, const uint8_t* data, size_t len,
     if (cancelled && cancelled()) { err = "Interrupted"; return false; }
     if (std::chrono::steady_clock::now() >= deadline) { err = "curl failed: Timeout was reached"; return false; }
 #if defined(_WIN32)
-    int n = ::send(sock.fd, reinterpret_cast<const char*>(data + off), int(len - off), 0);
+    const auto chunk = static_cast<int>(std::min<size_t>(len - off, INT_MAX));
+    int n = ::send(sock.fd, reinterpret_cast<const char*>(data + off), chunk, 0);
     if (n > 0) { off += size_t(n); continue; }
-    if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) { wait_fd(int(sock.fd), true, 100); continue; }
+    if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) { wait_fd(sock.fd, true, 100); continue; }
 #else
     ssize_t n = ::send(sock.fd, data + off, len - off,
 #ifdef MSG_NOSIGNAL
@@ -820,12 +822,13 @@ inline int recv_raw_once(Socket& sock, uint8_t* buf, size_t cap,
     if (on_tick && now - tick_at >= std::chrono::seconds(1)) { on_tick(); tick_at = now; }
     if (now >= deadline) { err = "curl failed: Timeout was reached"; return -2; }
 #if defined(_WIN32)
-    int n = ::recv(sock.fd, reinterpret_cast<char*>(buf), int(cap), 0);
+    const auto chunk = static_cast<int>(std::min<size_t>(cap, INT_MAX));
+    int n = ::recv(sock.fd, reinterpret_cast<char*>(buf), chunk, 0);
     if (n > 0) return n;
     if (n == 0) return 0;
-    if (WSAGetLastError() == WSAEWOULDBLOCK) { wait_fd(int(sock.fd), false, 100); continue; }
+    if (WSAGetLastError() == WSAEWOULDBLOCK) { wait_fd(sock.fd, false, 100); continue; }
 #else
-    ssize_t n = ::recv(sock.fd, buf, cap, 0);
+    ssize_t n = ::recv(sock.fd, buf, std::min<size_t>(cap, INT_MAX), 0);
     if (n > 0) return int(n);
     if (n == 0) return 0;
     if (errno == EINTR) continue;
@@ -1764,13 +1767,9 @@ inline bool read_pack_obj_at(const std::string& pack, size_t off, RawObj& out,
   size_t pos = off;
   uint8_t b = uint8_t(pack[pos++]);
   int type = (b >> 4) & 7;
-  size_t sz = b & 0x0f;
-  size_t shift = 4;
   while (b & 0x80) {
     if (pos >= pack.size()) return false;
     b = uint8_t(pack[pos++]);
-    sz |= size_t(b & 0x7f) << shift;
-    shift += 7;
   }
   if (type >= 1 && type <= 4) {
     static const char* tnames[5] = {"","commit","tree","blob","tag"};
@@ -3569,7 +3568,9 @@ static inline const char* miniweb_prelude(){ return reinterpret_cast<const char*
 #pragma GCC diagnostic ignored "-Wpedantic"
 
 #pragma GCC diagnostic ignored "-Wunused-parameter"
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic ignored "-Wliteral-suffix"
+#endif
 
 template<typename T, typename U> static inline T qjs_atomic_fetch_add(T* p, U v){ return __atomic_fetch_add(p, static_cast<T>(v), __ATOMIC_SEQ_CST); }
 template<typename T, typename U> static inline T qjs_atomic_fetch_sub(T* p, U v){ return __atomic_fetch_sub(p, static_cast<T>(v), __ATOMIC_SEQ_CST); }
@@ -6365,25 +6366,20 @@ static inline int64_t js__gettimeofday_us(void) {
 
 #if defined(_WIN32)
 static inline int js_exepath(char *buffer, size_t *size_ptr) {
-    int utf8_len, utf16_buffer_len, utf16_len;
-    WCHAR* utf16_buffer;
+    int utf8_len;
+    DWORD utf16_len;
 
     if (buffer == NULL || size_ptr == NULL || *size_ptr == 0)
       return -1;
 
-    if (*size_ptr > 32768) {
-
-      utf16_buffer_len = 32768;
-    } else {
-      utf16_buffer_len = (int)*size_ptr;
-    }
-
-    utf16_buffer = malloc(sizeof(WCHAR) * utf16_buffer_len);
+    const auto utf16_buffer_len = static_cast<DWORD>(std::min<size_t>(*size_ptr, 32768));
+    const auto utf8_capacity = static_cast<int>(std::min<size_t>(*size_ptr, INT_MAX));
+    auto* utf16_buffer = static_cast<WCHAR*>(malloc(sizeof(WCHAR) * utf16_buffer_len));
     if (!utf16_buffer)
         return -1;
 
     utf16_len = GetModuleFileNameW(NULL, utf16_buffer, utf16_buffer_len);
-    if (utf16_len <= 0)
+    if (utf16_len == 0 || utf16_len >= utf16_buffer_len)
       goto error;
 
     utf8_len = WideCharToMultiByte(CP_UTF8,
@@ -6391,7 +6387,7 @@ static inline int js_exepath(char *buffer, size_t *size_ptr) {
                                    utf16_buffer,
                                    -1,
                                    buffer,
-                                   (int)*size_ptr,
+                                   utf8_capacity,
                                    NULL,
                                    NULL);
     if (utf8_len == 0)
@@ -6399,7 +6395,7 @@ static inline int js_exepath(char *buffer, size_t *size_ptr) {
 
     free(utf16_buffer);
 
-    *size_ptr = utf8_len - 1;
+    *size_ptr = static_cast<size_t>(utf8_len - 1);
     return 0;
 
 error:
@@ -6470,8 +6466,8 @@ typedef struct {
     js__once_cb callback;
 } js__once_data_t;
 
-static int WINAPI js__once_inner(INIT_ONCE *once, void *param, void **context) {
-    js__once_data_t *data = param;
+static BOOL CALLBACK js__once_inner(PINIT_ONCE, PVOID param, PVOID *) {
+    const auto* data = static_cast<const js__once_data_t*>(param);
 
     data->callback();
 
@@ -6479,8 +6475,8 @@ static int WINAPI js__once_inner(INIT_ONCE *once, void *param, void **context) {
 }
 
 static inline void js_once(js_once_t *guard, js__once_cb callback) {
-    js__once_data_t data = { .callback = callback };
-    InitOnceExecuteOnce(guard, js__once_inner, (void*) &data, NULL);
+    js__once_data_t data{callback};
+    InitOnceExecuteOnce(guard, js__once_inner, &data, nullptr);
 }
 
 static inline void js_mutex_init(js_mutex_t *mutex) {
@@ -38392,11 +38388,13 @@ static JSValue js_instantiate_prototype(JSContext *ctx, JSObject *p, JSAtom atom
     return obj;
 }
 
+static_assert(JS_FUNC_NORMAL == 0 && JS_FUNC_GENERATOR == 1 &&
+              JS_FUNC_ASYNC == 2 && JS_FUNC_ASYNC_GENERATOR == 3);
 static const uint16_t func_kind_to_class_id[] = {
-    [JS_FUNC_NORMAL] = JS_CLASS_BYTECODE_FUNCTION,
-    [JS_FUNC_GENERATOR] = JS_CLASS_GENERATOR_FUNCTION,
-    [JS_FUNC_ASYNC] = JS_CLASS_ASYNC_FUNCTION,
-    [JS_FUNC_ASYNC_GENERATOR] = JS_CLASS_ASYNC_GENERATOR_FUNCTION,
+    JS_CLASS_BYTECODE_FUNCTION,
+    JS_CLASS_GENERATOR_FUNCTION,
+    JS_CLASS_ASYNC_FUNCTION,
+    JS_CLASS_ASYNC_GENERATOR_FUNCTION,
 };
 
 static JSValue js_closure(JSContext *ctx, JSValue bfunc,
@@ -115283,10 +115281,12 @@ static int connect_remote(int argc,char** argv){
 #include <bcrypt.h>
 #include <sddl.h>
 #include <shellapi.h>
+#if defined(_MSC_VER)
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "Advapi32.lib")
 #pragma comment(lib, "Ws2_32.lib")
 #pragma comment(lib, "Bcrypt.lib")
+#endif
 #else
 #include <dirent.h>
 #include <netinet/in.h>
@@ -117538,7 +117538,11 @@ Request request(Socket fd) {
       require(!stopping_service,"Service is stopping");
       require(std::chrono::steady_clock::now()<deadline,"HTTP request deadline exceeded");
       fd_set readers;FD_ZERO(&readers);FD_SET(fd,&readers);timeval tick{0,100000};
-      const int ready=::select(static_cast<int>(fd)+1,&readers,nullptr,nullptr,&tick);
+#if defined(_WIN32)
+      const int ready=::select(0,&readers,nullptr,nullptr,&tick);
+#else
+      const int ready=::select(fd+1,&readers,nullptr,nullptr,&tick);
+#endif
       if(ready>0)break;
       require(ready>=0,"Cannot wait for HTTP request");
     }
@@ -120798,7 +120802,7 @@ static int cli(int argc,char** argv){try{require(argc>=3,"Usage: update check|do
   if(action=="apply"&&argc==7){auto target=fs::absolute(fs::u8path(argv[3]));long parent=std::stol(argv[4]);require(parent>1&&parent!=process_id()&&(std::string(argv[5])=="install"||std::string(argv[5])=="rollback"),"Invalid installer request");auto until=std::chrono::steady_clock::now()+std::chrono::seconds(120);while(alive(parent)){require(std::chrono::steady_clock::now()<until,"Parent has not exited; update not installed");std::this_thread::sleep_for(std::chrono::milliseconds(100));}install(target,std::string(argv[5])=="rollback",argv[6]);return 0;}
   throw std::runtime_error("Invalid update command; installation requires explicit --yes");
 }catch(const std::exception& e){std::cerr<<"Update: "<<e.what()<<'\n';if(argc>2&&(std::string(argv[2])=="apply"||std::string(argv[2])=="install"||std::string(argv[2])=="rollback"))try{native_web::atomic_save(directory()/"result.json",plugin_object({{"status",plugin_string("failed")},{"error",plugin_string(e.what())}}));}catch(...){}return 2;}}
-struct Background{std::shared_ptr<std::atomic<bool>> cancel=std::make_shared<std::atomic<bool>>(false);std::future<CommandResult> task;~Background(){cancel->store(true);if(task.valid())task.wait();}std::string start(const std::string& tag,bool download){require(!portable_config.root.empty(),"Restart with --portable-dir DIR to use updates");require(!task.valid()||task.wait_for(std::chrono::seconds(0))==std::future_status::ready,"Update job already running");if(task.valid())task.get();cancel->store(false);task=std::async(std::launch::async,[tag,download,cancel=cancel](){return fetch(tag,download,cancel);});return "Update job started in background; continue working, use /update status to inspect. Nothing will be installed automatically.";}std::string report(){if(task.valid()){if(task.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return "Update download/check in progress; current task is unaffected.";auto result=task.get();return result.output+(result.exit_code?"":"\nUse /update install to review and confirm installation.");}return json_dump(status());}};
+struct Background{std::shared_ptr<std::atomic<bool>> cancel=std::make_shared<std::atomic<bool>>(false);std::future<CommandResult> task;~Background(){cancel->store(true);if(task.valid())task.wait();}std::string start(const std::string& tag,bool download){require(!portable_config.root.empty(),"Restart with --portable-dir DIR to use updates");require(!task.valid()||task.wait_for(std::chrono::seconds(0))==std::future_status::ready,"Update job already running");if(task.valid())(void)task.get();cancel->store(false);task=std::async(std::launch::async,[tag,download,cancel=cancel](){return fetch(tag,download,cancel);});return "Update job started in background; continue working, use /update status to inspect. Nothing will be installed automatically.";}std::string report(){if(task.valid()){if(task.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return "Update download/check in progress; current task is unaffected.";auto result=task.get();return result.output+(result.exit_code?"":"\nUse /update install to review and confirm installation.");}return json_dump(status());}};
 }
 
 struct LocalWebBridge{
