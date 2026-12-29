@@ -99,7 +99,9 @@ struct SessionEvents {
     for (const auto &notify : listeners) notify(line);
   }
 };
+#include "store.inc"
 struct Session {
+  std::shared_ptr<SessionStore> store = std::make_shared<JsonlSessionStore>();
   SessionEvents events;
   fs::path root;
   fs::path dir;
@@ -147,10 +149,8 @@ struct Session {
             if (!parsed || parsed->kind != Json::Object)
               throw std::runtime_error("Invalid journal item");
             (void)checkpoint_context(*parsed);
-            std::ofstream file(items_path, std::ios::app | std::ios::binary);
-            file << stored->str() << '\n';
-            file.flush();
-            return plugin_object({{"ok", plugin_bool(bool(file))}, {"item", *stored}});
+            const bool ok = store->append(items_path,stored->str()+"\n");
+            return plugin_object({{"ok", plugin_bool(ok)}, {"item", *stored}});
           });
       if (!plugin_flag(result, "ok"))
         return false;
@@ -217,54 +217,7 @@ struct Session {
             auto values = request.get("items");
             if (!values || values->kind != Json::Array)
               throw std::runtime_error("Invalid journal items");
-            // Unique staging name so concurrent writers never share a temporary file.
-            fs::path staged = items_path;
-            staged += "." + random_id("journal-new");
-            {
-              std::ofstream file(staged, std::ios::binary | std::ios::trunc);
-              if (!file)
-                throw std::runtime_error("Cannot stage journal");
-              for (const auto &item : values->items) {
-                auto parsed = item.kind == Json::String ? parse_json(item.str()) : std::optional<Json>{};
-                if (!parsed || parsed->kind != Json::Object)
-                  throw std::runtime_error("Invalid journal item");
-                file << item.str() << '\n';
-              }
-              file.flush();
-              if (!file)
-                throw std::runtime_error("Cannot save journal");
-            }
-            std::error_code ec;
-#if defined(_WIN32)
-            // Readers and antivirus scanners can briefly hold a file without delete
-            // sharing. Retry only transient lock/access failures, keeping the original
-            // intact. Never truncate/unlink the destination to make replacement work.
-            DWORD code = ERROR_SUCCESS;
-            bool replaced = false;
-            for (int attempt = 0; attempt < 40; ++attempt) {
-              if (MoveFileExW(staged.c_str(), items_path.c_str(),
-                              MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                replaced = true;
-                break;
-              }
-              code = GetLastError();
-              if (code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION &&
-                  code != ERROR_ACCESS_DENIED)
-                break;
-              if (attempt < 39)
-                std::this_thread::sleep_for(std::chrono::milliseconds(25));
-            }
-            if (!replaced) {
-              fs::remove(staged, ec);
-              throw std::runtime_error("Cannot replace journal (Windows error " + std::to_string(code) + ")");
-            }
-#else
-            fs::rename(staged, items_path, ec);
-            if (ec) {
-              fs::remove(staged, ec);
-              throw std::runtime_error("Cannot replace journal");
-            }
-#endif
+            store->replace(items_path,*values);
             return plugin_object({{"ok", plugin_bool(true)}, {"items", *values}});
           });
       if (!plugin_flag(result, "ok"))
@@ -297,21 +250,13 @@ struct Session {
     std::ostringstream line;
     line << "{\"timestamp\":\"" << json_escape(now_iso8601()) << "\",\"session_id\":\"" << json_escape(id)
          << "\",\"type\":\"" << event_name(kind) << "\",\"payload\":" << payload << "}";
-    std::ofstream f(events_path, std::ios::app | std::ios::binary);
-    if (f)
-      f << line.str() << '\n';
+    store->append(events_path,line.str()+"\n");
     if (echo_json)
       std::cout << line.str() << '\n' << std::flush;
     events.publish(line.str());
   }
   bool append_transcript(const std::string &text) {
-    std::ofstream file(transcript_path, std::ios::binary | std::ios::app);
-    if (!file)
-      return false;
-    file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    file.flush();
-    if (!file)
-      return false;
+    if(!store->append(transcript_path,text)) return false;
     transcript += text;
     if (transcript.size() > transcript_tail_limit) {
       size_t first = transcript.size() - transcript_tail_limit;
@@ -323,7 +268,8 @@ struct Session {
   }
   std::pair<std::string, std::string> pending_turn() const {
     std::pair<std::string, std::string> pending;
-    std::ifstream f(events_path);
+    auto stream=store->open(events_path);
+    auto &f=*stream;
     std::string line;
     while (std::getline(f, line)) {
       auto e = parse_json(line);
@@ -375,7 +321,7 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
   s.root = root;
   s.dir = project_session_root(root);
   std::error_code ec;
-  fs::create_directories(s.dir, ec);
+  if (dynamic_cast<MemorySessionStore *>(s.store.get()) == nullptr) fs::create_directories(s.dir, ec);
   if (ec) {
     err = "cannot create session dir: " + ec.message();
     return false;
@@ -394,18 +340,19 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
   }
   // One process owns an open session: concurrent resumes must not interleave
   // transcript rewrites or journal compaction.
-  if (!lock_session(s, previous, err))
+  if (dynamic_cast<MemorySessionStore *>(s.store.get()) == nullptr && !lock_session(s, previous, err))
     return false;
   if (resume) {
-    if (!fs::exists(s.transcript_path) && !fs::exists(s.events_path) && !fs::exists(s.items_path)) {
+    if (!s.store->exists(s.transcript_path) && !s.store->exists(s.events_path) && !s.store->exists(s.items_path)) {
       err = "session not found: " + s.id;
       unlock_session(s, previous);
       return false;
     }
-    if (fs::exists(s.transcript_path))
-      s.transcript = transcript_tail(s.transcript_path);
-    if (fs::exists(s.items_path)) {
-      std::ifstream f(s.items_path, std::ios::binary);
+    if (s.store->exists(s.transcript_path))
+      s.transcript = s.store->tail(s.transcript_path);
+    if (s.store->exists(s.items_path)) {
+      auto stream=s.store->open(s.items_path);
+      auto &f=*stream;
       std::string line;
       while (std::getline(f, line)) {
         auto parsed = line.size() <= 12'000'000 ? parse_json(line) : std::optional<Json>{};
@@ -429,7 +376,8 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
       }
     } else if (!s.transcript.empty()) {
       // Upgrade old flat transcripts once; subsequent turns use typed items.
-      std::ifstream legacy(s.transcript_path, std::ios::binary);
+      auto stream=s.store->open(s.transcript_path);
+      auto &legacy=*stream;
       std::vector<std::string> migrated;
       std::string carry;
       std::vector<char> buffer(1024 * 1024);
@@ -466,10 +414,10 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
     }
     s.emit(EventKind::SessionResumed, "{\"cwd\":\"" + json_escape(root.string()) + "\"}");
   } else {
-    std::ofstream meta(s.meta_path, std::ios::binary | std::ios::trunc);
-    if (meta)
-      meta << "{\"id\":\"" << json_escape(s.id) << "\",\"created_at\":\"" << json_escape(now_iso8601())
+    std::ostringstream meta;
+    meta << "{\"id\":\"" << json_escape(s.id) << "\",\"created_at\":\"" << json_escape(now_iso8601())
            << "\",\"cwd\":\"" << json_escape(root.string()) << "\"}\n";
+    s.store->append(s.meta_path,meta.str());
     s.emit(EventKind::SessionStarted, "{\"cwd\":\"" + json_escape(root.string()) + "\"}");
   }
   return true;

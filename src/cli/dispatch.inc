@@ -80,6 +80,20 @@ static int run_cli(int argc, char **argv, std::optional<isolated_plugin::Manifes
     std::cerr << "workspace does not exist: " << opt.root << '\n';
     return 2;
   }
+  if (opt.session_backend == "sqlite") {
+#ifdef CODEX_SQLITE
+    session_store_override=own_auth_path().parent_path()/"sqlite-sessions"/portable_project_key(opt.root);
+    native_web::private_dir(session_store_override);
+    if(opt.list_sessions){
+      SqliteSessionStore(session_store_override/"sessions.db").list();
+      return 0;
+    }
+#else
+    std::cerr<<"Rebuild with -DCODEX_SQLITE=ON to use SQLite sessions.\n";
+    return 2;
+#endif
+  }
+  if(opt.session_backend=="memory" && opt.list_sessions) return 0;
   if (opt.list_sessions) {
     list_sessions(opt.root);
     return 0;

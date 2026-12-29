@@ -66,6 +66,17 @@ private:
 
 int CliSession::run(int argc, std::optional<isolated_plugin::ManifestModule> &isolated_manifest) {
   plugins.load();
+  if (opt.session_backend != "jsonl") {
+    if (opt.interactive || (opt.prompt.empty() && !opt.continue_turn) ||
+        (opt.session_backend=="memory" && opt.resume)) {
+      std::cerr << "Alternate stores require a one-shot task. Memory sessions cannot resume.\n";
+      return 2;
+    }
+    if (opt.session_backend=="memory") session.store=std::make_shared<MemorySessionStore>();
+#ifdef CODEX_SQLITE
+    else session.store=std::make_shared<SqliteSessionStore>(project_session_root(opt.root)/"sessions.db");
+#endif
+  }
   if (!init_session(session, opt.root, opt.json, opt.resume, err)) {
     std::cerr << err << '\n';
     return 2;
@@ -167,7 +178,7 @@ int CliSession::run(int argc, std::optional<isolated_plugin::ManifestModule> &is
       frontend.reset();
       tui.reset();
       if (enabled && (!session.transcript.empty() || !session.items.empty()) &&
-          fs::exists(session.events_path))
+          (session.lease && session.store->exists(session.events_path)))
         std::cout << "Session ID: " << session.id << '\n';
     }
   } exit_notice{session, tui, frontend, !opt.json};
