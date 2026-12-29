@@ -650,3 +650,4 @@ dialog pre { max-height: 38vh; overflow: auto; background: var(--bg); padding: 1
 #task-tree { margin:8px auto; width:min(100%,var(--col)); max-height:25vh; overflow:auto; font-size:13px; }
 #task-tree summary { cursor:pointer; color:var(--muted); }
 #task-tree .flow-actions { padding:6px 0; border-bottom:1px solid var(--line); }
+#task-tree pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }

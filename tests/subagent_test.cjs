@@ -6,7 +6,7 @@ const http = require('node:http');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-group-'));
 fs.writeFileSync(path.join(root,'AGENTS.md'),'WORKSPACE_FIXTURE_RULE');
 const calls = [];
-let active=0,peak=0,retries=0;
+let active=0,peak=0,retries=0,hold=false;
 const delegate = (id, agent) => ({
   type: 'function_call', name: 'subagent', call_id: id,
   arguments: JSON.stringify({agent, task:'task for '+agent})
@@ -21,6 +21,7 @@ const provider = http.createServer(async (req,res) => {
     res.writeHead(400); res.end('{}'); return;
   }
   if (body.model==='left'||body.model==='right') {
+    while(hold) await new Promise(r=>setTimeout(r,15));
     peak=Math.max(peak,++active);
     await new Promise(r=>setTimeout(r,body.model==='left'?160:90));
     --active;
@@ -133,6 +134,28 @@ async function wait(fn) {
   assert.deepEqual(outputs.map(o=>o.agent),['left','right']);
   const events=(await rpc('snapshot')).events.filter(e=>e.type==='task.state'&&e.payload.status==='completed');
   assert(events.some(e=>e.payload.agent==='left'&&e.payload.requests===1));
+  hold=true;
+  await rpc('send',{text:'controls',request_id:'controls'});
+  let snapshot, running;
+  await wait(async()=>{
+    snapshot=await rpc('snapshot');
+    running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
+    return running.length===2;
+  });
+  const control=(agent,action,session=snapshot.session_id,status=200)=>rpc('task_control',{
+    action,task_id:running.find(t=>t.agent===agent).id,expected_session:session
+  },status);
+  await control('left','cancel','wrong',400);
+  await control('left','pause');
+  await control('right','cancel');
+  hold=false;
+  await wait(async()=> (await rpc('snapshot')).events.some(e=>e.type==='task.state'&&e.payload.status==='cancelled'));
+  assert.equal((await rpc('snapshot')).busy,true);
+  await control('left','resume');
+  await wait(async()=> !(await rpc('snapshot')).busy);
+  const reports=JSON.parse(calls.at(-1).body.input.at(-1).output);
+  assert.deepEqual(reports.map(r=>r.exit_code),[0,125]);
+  await control('left','retry',snapshot.session_id,400);
   const flow=[
     {id:'check',type:'agent',agent:'left',prompt:'retry-test',retry:1},
     {id:'ok',type:'condition',from:'check',key:'approved',equals:true},
@@ -153,6 +176,16 @@ async function wait(fn) {
   assert.equal(calls.length,begin+3);
   assert.equal(calls.at(-1).body.model,'right');
   assert.match(calls.at(-1).body.input[0].content,/approved/);
+  const extra=[
+    {id:'seq',type:'sequence',steps:[{id:'a',type:'agent',agent:'left'}]},
+    {id:'route',type:'switch',from:'seq',key:'approved',cases:{true:'accept'},default:'reject'},
+    {id:'twice',type:'loop',count:2,steps:[{id:'b',type:'agent',agent:'right'}]}
+  ];
+  fan.workflows={extra,wrapped:[{id:'call',type:'subworkflow',name:'extra'}]};
+  await rpc('preferences_save',{agent_group:fan});
+  const from=calls.length;
+  await send('/workflow run wrapped hello');
+  assert.deepEqual(calls.slice(from).map(c=>c.body.model),['left','right','right']);
   await rpc('preferences_save',{agent_group:group});
   if(process.argv.includes('--browser')){
     browser=await require('playwright').chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
@@ -183,6 +216,7 @@ async function wait(fn) {
   assert(!calls.at(-1).body.tools.some(t=>t.name==='subagent'));
   console.log('PASS nested delegation, provider isolation, typed history, cycle rejection and disable');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
+  hold=false;
   if(browser)await browser.close();
   service?.kill();
   provider.close();

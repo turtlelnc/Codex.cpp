@@ -170,7 +170,8 @@ struct Workflow {
       auto spec = *parse_json(
           R"({"type":"function","name":"subagent","description":"Assign a self-contained task to one direct child and review its report. Workspace-enabled agents also receive project instructions.","parameters":{"type":"object","properties":{"agent":{"type":"string"},"task":{"type":"string"}},"required":["agent","task"],"additionalProperties":false}})");
       auto children = field(node, "children");
-      if (children.items.size() > 1 && text(config, "schedule", "auto") != "serial") {
+      if ((children.items.size() > 1 || text(config, "schedule") == "parallel") &&
+          text(config, "schedule", "auto") != "serial") {
         auto batch = *parse_json(
             R"({"type":"function","name":"subagent_batch","description":"Assign independent tasks to direct children. Eligible requests run concurrently. Results follow input order.","parameters":{"type":"object","properties":{"tasks":{"type":"array"}},"required":["tasks"],"additionalProperties":false}})");
         auto item = field(spec, "parameters");
@@ -266,7 +267,7 @@ struct Workflow {
   }
 
   ToolResult run(const J &node, const std::string &task, const RuntimePolicy &policy, bool worker,
-                 Metrics &metrics) {
+                 Metrics &metrics, const std::function<void()> &poll) {
     auto api = client(node);
     api.on_activity = {};
     const bool chat = api.style == ApiStyle::ChatCompletions;
@@ -288,10 +289,12 @@ struct Workflow {
     auto tick = [&]() {
       if (cancelled)
         throw std::runtime_error("Cancelled");
+      poll();
       if (!worker && tui)
         tui->render(label);
     };
-    tick();
+    if (!worker)
+      tick();
     for (int step = 0; step < 12; ++step) {
 
       std::string error, reasoning;

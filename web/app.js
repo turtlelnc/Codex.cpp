@@ -636,7 +636,15 @@ const toolLabels = {
 function renderTasks(snap) {
   const panel = $('task-tree');
   const tasks = new Map();
-  for (const e of snap.events || []) if (e.type === 'task.state') tasks.set(e.payload.id,e.payload);
+  for (const e of snap.events || []) if (e.type === 'task.state') {
+    const item = {...e.payload};
+    if (item.status==='running') item.inputPreview=item.preview;
+    else item.inputPreview=tasks.get(item.id)?.inputPreview;
+    tasks.set(item.id,item);
+  }
+  const signature=JSON.stringify([snap.busy,[...tasks.values()]]);
+  if(panel.taskKey===signature) return;
+  panel.taskKey=signature;
   panel.hidden = !tasks.size;
   if (!tasks.size) { panel.replaceChildren(); return; }
   const labels = {queued:'排队',running:'执行中',completed:'完成',failed:'失败',cancelled:'取消',skipped:'跳过'};
@@ -653,7 +661,26 @@ function renderTasks(snap) {
     row.style.paddingInlineStart = depth * 14 + 'px';
     row.append(el('b',task.agent), el('span',live && !snap.busy?'中断':labels[task.status] || task.status),
                el('small',task.requests+' 次请求 · 约 '+total+' tokens'));
+    if (snap.busy && task.controllable && task.status==='running') {
+      for (const [label,action] of [['暂停交付','pause'],['继续','resume'],['取消','cancel'],['重试','retry']]) {
+        const b=el('button',label);
+        b.type='button';
+        b.onclick=async()=>{
+          if (action==='retry' && !confirm('重新请求会产生额外用量。继续？')) return;
+          try {
+            await rpc('task_control',{task_id:task.id,action,expected_session:snap.session_id});
+            notice(label+'请求已提交。暂停交付不会停止提供商计费。');
+          } catch(e) { notice(e.message); }
+        };
+        row.append(b);
+      }
+    }
     rows.append(row);
+    if (task.inputPreview || task.preview) {
+      const more=el('details');
+      more.append(el('summary','输入与输出摘要'),el('pre',[task.inputPreview,live?'':task.preview].filter(Boolean).join('\n\n')));
+      rows.append(more);
+    }
   }
   panel.replaceChildren(el('summary','任务 '+tasks.size+' · 进行中 '+running+' · 约 '+tokens+' tokens'),rows);
 }
