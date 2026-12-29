@@ -6,6 +6,7 @@ const http = require('node:http');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-group-'));
 fs.writeFileSync(path.join(root,'AGENTS.md'),'WORKSPACE_FIXTURE_RULE');
 const calls = [];
+let active=0,peak=0;
 const delegate = (id, agent) => ({
   type: 'function_call', name: 'subagent', call_id: id,
   arguments: JSON.stringify({agent, task:'task for '+agent})
@@ -16,6 +17,11 @@ const provider = http.createServer(async (req,res) => {
   const body=JSON.parse(data);
   calls.push({body,url:req.url,key:req.headers.authorization});
   res.setHeader('Content-Type','application/json');
+  if (body.model==='left'||body.model==='right') {
+    peak=Math.max(peak,++active);
+    await new Promise(r=>setTimeout(r,body.model==='left'?160:90));
+    --active;
+  }
   if(body.messages) {
     const call={name:'agent_proof',call_id:'nested',arguments:JSON.stringify({task:'verify'})};
     const message=body.messages.at(-1).role==='tool'
@@ -27,6 +33,11 @@ const provider = http.createServer(async (req,res) => {
     const output=body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent')
       ? [delegate('call-'+calls.length,'reviewer')]
       : [{type:'message',role:'assistant',content:[{type:'output_text',text:'done '+body.model}]}];
+    if(body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent_batch')){
+      output[0]={type:'function_call',name:'subagent_batch',call_id:'fan',arguments:JSON.stringify({
+        tasks:['left','right'].map(agent=>({agent,task:'inspect'}))
+      })};
+    }
     res.end(JSON.stringify({output}));
   }
 });
@@ -110,6 +121,16 @@ async function wait(fn) {
     assert.match(input.at(-1).output,/reviewed worker/);
     assert.equal(input.filter(i=>i.type==='function_call_output').length,turn==='first'?1:2);
   }
+  const fan={root:'lead',agents:[{id:'lead',provider:first.id,model:'lead',children:['left','right'],tools:[]},
+    ...['left','right'].map(id=>({id,model:id,tools:[],children:[]}))]};
+  await rpc('preferences_save',{agent_group:fan});
+  await send('fanout');
+  assert.equal(peak,2);
+  const outputs=JSON.parse(calls.at(-1).body.input.at(-1).output);
+  assert.deepEqual(outputs.map(o=>o.agent),['left','right']);
+  const events=(await rpc('snapshot')).events.filter(e=>e.type==='task.state'&&e.payload.status==='completed');
+  assert(events.some(e=>e.payload.agent==='left'&&e.payload.requests===1));
+  await rpc('preferences_save',{agent_group:group});
   if(process.argv.includes('--browser')){
     browser=await require('playwright').chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
     const page=await browser.newPage();

@@ -25,7 +25,12 @@ static void validate_agents(const J &group) {
         require(value.kind == J::String && value.value.find('\0') == std::string::npos, "Invalid " + key);
     }
   };
-  check_fields(group, {"root", "prompt", "tools", "agents"});
+  check_fields(group, {"root", "prompt", "tools", "agents", "schedule", "input_budget"});
+  const auto schedule = text(group, "schedule", "auto"), budget = text(group, "input_budget", "1000000");
+  require(schedule == "auto" || schedule == "serial" || schedule == "parallel", "Invalid scheduling mode");
+  require(!budget.empty() && budget.size() <= 8 &&
+              budget.find_first_not_of("0123456789") == std::string::npos && std::stoul(budget) > 0,
+          "Invalid delegated input token budget");
   const auto *nodes = group.get("agents");
   require(nodes && nodes->kind == J::Array && !nodes->items.empty() && nodes->items.size() <= 32,
           "Use 1–32 agents");

@@ -27,6 +27,7 @@ static std::function<void(const std::string &)> session_observer;
 enum class EventKind {
   SessionStarted,
   SessionResumed,
+  TaskState,
   TurnStarted,
   ModelDelta,
   ModelReasoningDelta,
@@ -46,6 +47,7 @@ static const char *event_name(EventKind k) {
     return "session.started";
   case EventKind::SessionResumed:
     return "session.resumed";
+  case EventKind::TaskState: return "task.state";
   case EventKind::TurnStarted:
     return "turn.started";
   case EventKind::ModelActivity:
