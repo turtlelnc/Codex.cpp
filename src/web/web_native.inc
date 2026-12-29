@@ -185,6 +185,9 @@ bool identifier(const std::string &s) {
   });
 }
 #include "src/team/team_protocol.inc"
+static bool valid_reasoning_effort(const std::string& value) {
+  return std::set<std::string>{"", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}.count(value) != 0;
+}
 bool model_name(const std::string &s) {
   return s.size() <= 200 && std::all_of(s.begin(), s.end(), [](unsigned char c) {
            return std::isalnum(c) || std::string("._:/-").find(static_cast<char>(c)) != std::string::npos;
@@ -451,7 +454,7 @@ int main(int argc, char **argv) {
         continue;
       }
       require(std::set<std::string>{"--root", "--provider", "--model", "--base-url", "--api", "--api-key-env",
-                                    "--no-api-key", "--reasoning", "--context-window", "--output-reserve"}
+                                    "--no-api-key", "--reasoning", "--context-window", "--output-reserve", "--max-steps"}
                   .count(arg),
               "Unsupported web option; execution policy is chosen in the page");
       if (arg != "--root")

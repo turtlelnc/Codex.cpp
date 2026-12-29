@@ -33,6 +33,7 @@ jobs:
         env:
           CODEX_TEST_NO_GIT: 1
       - run: node tests/agent_git_test.cjs build-libgit2/codex-cpp
+      - run: node tests/agent_step_limit_test.cjs build-libgit2/codex-cpp
       - run: node tests/team_service_test.cjs build-libgit2/codex-cpp
       - run: node tests/tui_team_test.cjs build-libgit2/codex-cpp
       - run: node tests/team_remote_tui_test.cjs build-libgit2/codex-cpp
@@ -83,18 +84,15 @@ jobs:
           node tests/portable_update_test.cjs "$binary"
       - name: Build Creator lifecycle regression harness
         run: cmake --build build --config Release --target codex-self-test miniweb-regression --parallel 2
-      - name: Build explicit team compatibility modules
-        run: cmake --build build --config Release --target team-protocol-compat team-protocol-fixture team-protocol-bad-fixture --parallel 2
-      - name: Verify team protocol negotiation and native adapter behavior
+      - name: Verify team protocol negotiation and declarative adapters
         shell: bash
         run: |
           base=build
-          module_config=
-          if [ "$RUNNER_OS" = Windows ]; then base=build/Release; module_config=/Release; fi
+          if [ "$RUNNER_OS" = Windows ]; then base=build/Release; fi
           binary="$base/codex-cpp"
           probe="$base/codex-self-test"
           if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; probe="$probe.exe"; fi
-          node tests/team_protocol_test.cjs "$binary" "$probe" "build/team-protocol-compat$module_config/plugin.json" "build/team-protocol-fixture$module_config/plugin.json" "build/team-protocol-bad-fixture$module_config/plugin.json"
+          node tests/team_protocol_test.cjs "$binary" "$probe" examples/team-compat/catalog.json tests/fixtures/team-adapter.json tests/fixtures/team-adapter-invalid.json
       - name: Verify embedded MiniWeb preview and sandbox boundaries
         shell: bash
         run: |
@@ -103,6 +101,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then binary=build/Release/codex-cpp.exe; probe=build/miniweb/Release/miniweb-regression.exe; fi
           "$probe" miniweb/test/structural.html
           node tests/miniweb_test.cjs "$binary"
+          node tests/isolated_plugin_test.cjs "$binary" build/plugin-demo/isolated.json
       - name: Verify concurrent read-only side conversations
         shell: bash
         run: |
@@ -256,6 +255,8 @@ jobs:
         env:
           CODEX_ARTIFACT_DIR: ${{ runner.temp }}/plugin-browser
         run: NODE_PATH="$RUNNER_TEMP/plugin-tests/node_modules" node tests/plugin_browser_test.cjs build/codex-cpp build/plugin-demo/plugin.json
+      - name: Verify isolated plugin approvals in Chromium
+        run: NODE_PATH="$RUNNER_TEMP/plugin-tests/node_modules" node tests/isolated_plugin_test.cjs build/codex-cpp build/plugin-demo/isolated.json --browser
       - name: Verify Agent plugin Creator workflow
         env:
           CODEX_ARTIFACT_DIR: ${{ runner.temp }}/plugin-browser
@@ -263,6 +264,8 @@ jobs:
       - name: Verify large-session incremental snapshots in Chromium
         run: NODE_PATH="$RUNNER_TEMP/plugin-tests/node_modules" node tests/long_session_test.cjs build/codex-cpp --browser
       - name: Verify MiniWeb pixels, image history and Chromium geometry
+        env:
+          CODEX_ARTIFACT_DIR: ${{ runner.temp }}/plugin-browser
         run: NODE_PATH="$RUNNER_TEMP/plugin-tests/node_modules" node tests/miniweb_test.cjs build/codex-cpp build/miniweb/miniweb-regression --browser
       - name: Verify tool history across repeated context compaction
         env:

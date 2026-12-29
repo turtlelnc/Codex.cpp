@@ -19,6 +19,8 @@ bool CliSession::fresh_session() {
     return false;
   }
   session = std::move(next);
+  if (isolated_tool)
+    isolated_tool->permissions.set_session(session.id);
   conversation.project_memory = load_project_memory(opt.root);
   conversation.clear_draft();
   if (tui) {
@@ -123,19 +125,25 @@ int CliSession::interact() {
       say("WebUI is active; use it, or /web stop to resume terminal tasks.");
       continue;
     }
-    if (token == "/settings") {
+    if (token == "/settings" || (token == "/provider" && args.empty() && tui)) {
       if (!tui) {
         say("Settings require TUI mode (--ui tui), or open WebUI. No model request was made.");
         continue;
       }
-      if (!team_console)
+      const bool full_settings = token == "/settings";
+      if (full_settings && !team_console)
         team_console = std::make_unique<TeamConsole>(argv[0]);
+      const auto prior_id = active_provider;
       try {
-        line = settings_console(*tui, opt, api, *team_console, native_web::executable(argv[0]));
+        line = settings_console(*tui, opt, api, full_settings ? team_console.get() : nullptr,
+                                native_web::executable(argv[0]), active_provider);
       } catch (const std::exception &e) {
         say(std::string("Settings: ") + e.what(), true);
         continue;
       }
+      if (active_provider != prior_id)
+        say("Provider set to " + opt.provider + " (" + api.model +
+            "). Conversation retained; use /model to choose a model.");
       reset_provider_cache();
       tui->set_quota_brief("");
       tui->set_status_details("");

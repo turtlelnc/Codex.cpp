@@ -13,7 +13,14 @@ class CliSession {
   updater::Background update_job;
   std::optional<FrontendBridge> frontend;
   TurnState conversation{opt.design};
-  std::map<std::string, Options> provider_profiles;
+  struct ProviderProfile {
+    Options options;
+    std::string key, id;
+  };
+  std::map<std::string, ProviderProfile> provider_profiles;
+  std::string active_provider = "cli";
+  isolated_plugin::ReadTool *isolated_tool = nullptr;
+
   std::vector<ModelInfo> model_catalog;
   bool catalog_loaded = false;
   std::string model_err;
@@ -23,14 +30,14 @@ class CliSession {
   bool quota_status_visible = false, quota_tried = false;
   std::chrono::steady_clock::time_point quota_at{};
   std::vector<std::string> input_history;
-  TurnRunner run_turn{opt, session, api, router, nullptr, tui, frontend, conversation, err};
+  TurnRunner run_turn{opt, session, api, router, nullptr, tui, frontend, conversation, err, isolated_tool};
 
 public:
   CliSession(Options &options, std::string &error, char **arguments)
       : opt(options), err(error), argv(arguments) {}
   CliSession(const CliSession &) = delete;
   CliSession &operator=(const CliSession &) = delete;
-  int run(int argc);
+  int run(int argc, std::optional<isolated_plugin::ManifestModule> &isolated_manifest);
 
 private:
   bool start_frontend();
@@ -57,17 +64,20 @@ private:
   Action account_command(const std::string &token, const std::string &args);
 };
 
-int CliSession::run(int argc) {
+int CliSession::run(int argc, std::optional<isolated_plugin::ManifestModule> &isolated_manifest) {
   plugins.load();
   if (!init_session(session, opt.root, opt.json, opt.resume, err)) {
     std::cerr << err << '\n';
     return 2;
   }
   conversation.project_memory = load_project_memory(opt.root);
-  mcp_report = register_tools(router, opt, mcp_servers);
+  auto report = register_tools(router, opt, mcp_servers, isolated_manifest, isolated_tool);
+  if (!report)
+    return 2;
+  mcp_report = std::move(*report);
   configure_api(api, opt);
   router.add_dynamic(std::make_unique<PreviewTool>());
-  router.add_dynamic(std::make_unique<PreviewSessionTool>());
+
   auto design_reviewer = std::make_unique<DesignReviewTool>(api);
   run_turn.design_review = design_reviewer.get();
   router.add_dynamic(std::move(design_reviewer));
@@ -91,7 +101,9 @@ int CliSession::run(int argc) {
           native_web::App saved(opt.root, native_web::executable(argv[0]), own_auth_path().parent_path(), opt,
                                 false);
           apply_settings_provider(saved, opt, api);
-        }
+          active_provider = saved.active;
+        } else if (opt.provider == "codex")
+          active_provider = "codex";
       } catch (const std::exception &e) {
         std::cerr << "[settings] " << e.what() << '\n';
         return 2;

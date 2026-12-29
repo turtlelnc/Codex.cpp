@@ -1,11 +1,4 @@
 // ---------- tools ----------
-struct ToolResult {
-  int exit_code;
-  std::string output;
-  std::vector<std::string> images;
-  ToolResult(int code = 0, std::string text = {}, std::vector<std::string> pictures = {})
-      : exit_code(code), output(std::move(text)), images(std::move(pictures)) {}
-};
 class ToolRuntime {
 public:
   virtual ~ToolRuntime() = default;
@@ -30,7 +23,7 @@ static std::string one_arg_tool_spec(const char *name, const char *description, 
          R"("],"additionalProperties":false},"strict":true})";
 }
 static ToolResult run_path_tool(const std::string &args, const fs::path &root,
-                                std::string (*action)(const fs::path &)) {
+                                ToolResult (*action)(const fs::path &)) {
   auto p = json_string_field(args, "path");
   if (!p)
     return {2, "ERROR: missing path"};
@@ -39,7 +32,7 @@ static ToolResult run_path_tool(const std::string &args, const fs::path &root,
     return {2, "ERROR: path is outside the granted workspace or protected"};
   if (auto risk = external_hardlink_risk(root))
     return {126, "DENIED: " + *risk};
-  return {0, action(t)};
+  return action(t);
 }
 class ReadFileTool final : public ToolRuntime {
 public:
@@ -48,7 +41,12 @@ public:
     return one_arg_tool_spec("read_file", "Read a UTF-8/text file inside the workspace.", "path");
   }
   ToolResult run(const std::string &args, const fs::path &root) override {
-    return run_path_tool(args, root, [](const fs::path &p) { return slurp(p); });
+    return run_path_tool(args, root, [](const fs::path &p) -> ToolResult {
+      std::error_code ec;
+      if (!fs::is_regular_file(p, ec))
+        return {2, "ERROR: not a readable regular file: " + p.string()};
+      return read_file_result(p);
+    });
   }
 };
 class ListDirTool final : public ToolRuntime {

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <sstream>
 
 const char* kUserAgentCss = R"CSS(
@@ -49,6 +50,8 @@ textarea { width: 220px; height: 60px; border: 1px solid #999999; padding: 3px; 
 select { height: 24px; border: 1px solid #999999; background: #ffffff; padding: 1px 4px; }
 img { display: inline-block; }
 svg, canvas { display: inline-block; }
+dialog:not([open]) { display: none; }
+dialog[open] { display: block; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1000; background: white; }
 [hidden] { display: none !important; }
 )CSS";
 
@@ -63,6 +66,7 @@ struct DeclItem {
     std::string value;
     bool important = false;
     bool inline_style = false;
+    bool backdrop = false;
     bool user_agent = false;
     int spec_id = 0, spec_class = 0, spec_tag = 0;
     int order = 0;
@@ -179,16 +183,13 @@ Length parse_length_value(const std::string& input, float font_size, float root_
     else if (util::ends_with(s, "em")) { s = s.substr(0, s.size() - 2); unit = Length::Em; }
     else if (util::ends_with(s, "%")) { s = s.substr(0, s.size() - 1); unit = Length::Percent; }
     else if (util::ends_with(s, "pt")) { s = s.substr(0, s.size() - 2); mul = 96.0f / 72.0f; }
-    else if (util::ends_with(s, "vh")) {
-        s = s.substr(0, s.size() - 2);
-        float vh = std::strtof(util::trim(s).c_str(), nullptr);
-        if (ok) *ok = true;
-        return Length::px(vh * g_viewport_h / 100.0f);
-    } else if (util::ends_with(s, "vw")) {
-        s = s.substr(0, s.size() - 2);
-        float vw = std::strtof(util::trim(s).c_str(), nullptr);
-        if (ok) *ok = true;
-        return Length::px(vw * g_viewport_w / 100.0f);
+    else if (util::ends_with(s, "vh") || util::ends_with(s, "vw")) {
+        const bool vertical = s.back() == 'h';
+        const bool viewport_variant = s.size() > 2 &&
+            (s[s.size()-3] == 'd' || s[s.size()-3] == 's' || s[s.size()-3] == 'l');
+        s.resize(s.size() - (viewport_variant ? 3 : 2));
+        // The preview has a fixed viewport without retractable browser chrome.
+        mul = (vertical ? g_viewport_h : g_viewport_w) / 100.0f;
     } else if (util::ends_with(s, "vmin") || util::ends_with(s, "vmax")) {
         bool is_max = util::ends_with(s, "vmax");
         s = s.substr(0, s.size() - 4);
@@ -220,6 +221,7 @@ float parse_float_value(const std::string& s, float def = 0) {
 bool is_inherited_prop(const std::string& p) {
     return p == "color" || p == "font-family" || p == "font-size" || p == "font-weight" ||
            p == "font-style" || p == "line-height" || p == "text-align" || p == "white-space" ||
+           p == "overflow-wrap" || p == "word-break" ||
            p == "list-style" || p == "list-style-type" || p == "border-spacing" || p == "visibility" || p == "letter-spacing" || p == "text-transform" ||
            util::starts_with(p, "font") || util::starts_with(p, "text-");
 }
@@ -250,6 +252,8 @@ void reset_prop(ComputedStyle& st, const std::string& p) {
     else if (p == "line-height") st.line_height = Length{};
     else if (p == "text-align") st.text_align = TextAlign::Left;
     else if (p == "white-space") st.white_space = WhiteSpace::Normal;
+    else if (p == "overflow-wrap") st.overflow_wrap = OverflowWrap::Normal;
+    else if (p == "word-break") st.word_break_legacy = false;
     else if (p == "list-style" || p == "list-style-type") st.list_marker = true;
     else if (p == "visibility") st.visibility = Visibility::Visible;
     else if (p == "opacity") st.opacity = 1;
@@ -277,6 +281,9 @@ void reset_prop(ComputedStyle& st, const std::string& p) {
             else if (util::ends_with(p,"-color")) b.current_color=true;
         }
     }
+    else if (p == "overscroll-behavior") st.overscroll_x = st.overscroll_y = OverscrollBehavior::Auto;
+    else if (p == "overscroll-behavior-x") st.overscroll_x = OverscrollBehavior::Auto;
+    else if (p == "overscroll-behavior-y") st.overscroll_y = OverscrollBehavior::Auto;
     else if (p == "overflow") st.overflow = st.overflow_x = st.overflow_y = Overflow::Visible;
     else if (p == "overflow-x") {st.overflow_x=Overflow::Visible;st.overflow=st.overflow_y==Overflow::Visible?Overflow::Visible:Overflow::Hidden;}
     else if (p == "overflow-y") {st.overflow_y=Overflow::Visible;st.overflow=st.overflow_x==Overflow::Visible?Overflow::Visible:Overflow::Hidden;}
@@ -323,12 +330,18 @@ bool inherit_prop(ComputedStyle& st, const std::string& p, const ComputedStyle* 
     else if (p == "line-height") st.line_height = parent->line_height;
     else if (p == "text-align") st.text_align = parent->text_align;
     else if (p == "white-space") st.white_space = parent->white_space;
+    else if (p == "overflow-wrap") st.overflow_wrap = parent->overflow_wrap;
+    else if (p == "word-break") st.word_break_legacy = parent->word_break_legacy;
     else if (p == "list-style" || p == "list-style-type") st.list_marker = parent->list_marker;
     else if (p == "visibility") st.visibility = parent->visibility;
     else if (p == "letter-spacing") st.letter_spacing = parent->letter_spacing;
     else if (p == "text-transform") st.text_transform = parent->text_transform;
     else if (p == "transform") {st.translate_x=parent->translate_x;st.translate_y=parent->translate_y;st.has_transform=parent->has_transform;}
     else if (p == "z-index") {st.z_index=parent->z_index;st.z_auto=parent->z_auto;}
+    else if (p == "overscroll-behavior" || p == "overscroll-behavior-x" || p == "overscroll-behavior-y") {
+        if (p != "overscroll-behavior-y") st.overscroll_x = parent->overscroll_x;
+        if (p != "overscroll-behavior-x") st.overscroll_y = parent->overscroll_y;
+    }
     else if (p == "display") st.display = parent->display;
     else if (p == "vertical-align") st.vertical_align=parent->vertical_align;
     else if (p == "border-spacing") {st.border_spacing_x=parent->border_spacing_x;st.border_spacing_y=parent->border_spacing_y;}
@@ -466,7 +479,8 @@ GridTrack parse_grid_track(const std::string& raw, float fs, bool auto_fit_conte
             GridTrack tr;
             tr.kind = TrackKind::Fr;
             tr.value = (float)std::atof(hi.substr(0, hi.size() - 2).c_str());
-            if (tr.value <= 0) tr.value = 1;
+            if (!std::isfinite(tr.value) || tr.value < 0) tr.value = 1;
+            tr.minimum = parse_length_value(lo, fs, 16, true);
             return tr;
         }
         return parse_grid_track(lo, fs);
@@ -475,7 +489,7 @@ GridTrack parse_grid_track(const std::string& raw, float fs, bool auto_fit_conte
         GridTrack tr;
         tr.kind = TrackKind::Fr;
         tr.value = (float)std::atof(t.substr(0, t.size() - 2).c_str());
-        if (tr.value <= 0) tr.value = 1;
+        if (!std::isfinite(tr.value) || tr.value < 0) tr.value = 1;
         return tr;
     }
     if (t == "auto" || t == "min-content" || t == "max-content" || util::starts_with(t, "fit-content(")) {
@@ -989,6 +1003,12 @@ void apply_property(ComputedStyle& st, const std::string& prop, const std::strin
         else if (vl == "right" || vl == "end") st.text_align = TextAlign::Right;
         else if (vl == "justify") st.text_align = TextAlign::Justify;
         else st.text_align = TextAlign::Left;
+    } else if (p == "overflow-wrap") {
+        if (vl == "anywhere") st.overflow_wrap = OverflowWrap::Anywhere;
+        else if (vl == "break-word") st.overflow_wrap = OverflowWrap::BreakWord;
+        else if (vl == "normal") st.overflow_wrap = OverflowWrap::Normal;
+    } else if (p == "word-break" && (vl == "break-word" || vl == "normal")) {
+        st.word_break_legacy = vl == "break-word";
     } else if (p == "white-space") {
         if (vl == "pre") st.white_space = WhiteSpace::Pre;
         else if (vl == "nowrap") st.white_space = WhiteSpace::Nowrap;
@@ -1023,6 +1043,20 @@ void apply_property(ComputedStyle& st, const std::string& prop, const std::strin
             if(p!="overflow-y")st.overflow_x=parse(tokens[0]);
             if(p!="overflow-x")st.overflow_y=parse(p=="overflow"&&tokens.size()>1?tokens[1]:tokens[0]);
             st.overflow=st.overflow_x==Overflow::Visible&&st.overflow_y==Overflow::Visible?Overflow::Visible:Overflow::Hidden;
+        }
+    } else if (p == "overscroll-behavior" || p == "overscroll-behavior-x" || p == "overscroll-behavior-y") {
+        const auto tokens = util::split_ws(vl);
+        if (!tokens.empty() && tokens.size() <= (p == "overscroll-behavior" ? 2u : 1u) &&
+            std::all_of(tokens.begin(), tokens.end(), [](const std::string& token) {
+                return token == "auto" || token == "contain" || token == "none";
+            })) {
+            const auto parse = [](const std::string& token) {
+                if (token == "contain") return OverscrollBehavior::Contain;
+                if (token == "none") return OverscrollBehavior::None;
+                return OverscrollBehavior::Auto;
+            };
+            if (p != "overscroll-behavior-y") st.overscroll_x = parse(tokens.front());
+            if (p != "overscroll-behavior-x") st.overscroll_y = parse(tokens.back());
         }
     } else if (p == "box-sizing") st.box_sizing_border = vl == "border-box";
     else if (p == "border-radius") {
@@ -1301,11 +1335,15 @@ void apply_cascade(Document& doc, const std::vector<Stylesheet>& sheets, int vie
         ua_ready = true;
     }
 
-    std::function<void(Node*, Node*)> resolve = [&](Node* node, Node* parent) {
+    std::function<void(Node*, Node*, bool)> resolve = [&](Node* node, Node* parent, bool collapsed) {
         if (!node) return;
         if (!node->is_element()) {
             if (parent) node->style = parent->style;
-            for (auto* c : node->children) resolve(c, node);
+            if (collapsed) {
+                node->style.display = Display::None;
+                node->style.display_none = true;
+            }
+            for (auto* c : node->children) resolve(c, node, false);
             return;
         }
         const ComputedStyle* parent_style = parent ? &parent->style : nullptr;
@@ -1324,7 +1362,7 @@ void apply_cascade(Document& doc, const std::vector<Stylesheet>& sheets, int vie
         st.is_root = node == doc.html;
 
         std::vector<DeclItem> items;
-        auto add_rule_decls = [&](const CssRule& rule, int spec_id, int spec_class, int spec_tag, bool user_agent) {
+        auto add_rule_decls = [&](const CssRule& rule, int spec_id, int spec_class, int spec_tag, bool user_agent, bool backdrop) {
             for (size_t k = 0; k < rule.declarations.size(); k++) {
                 DeclItem it;
                 it.decl = &rule.declarations[k];
@@ -1332,6 +1370,7 @@ void apply_cascade(Document& doc, const std::vector<Stylesheet>& sheets, int vie
                 it.value = rule.declarations[k].value;
                 it.important = rule.declarations[k].important;
                 it.user_agent = user_agent;
+                it.backdrop = backdrop;
                 it.spec_id = spec_id;
                 it.spec_class = spec_class;
                 it.spec_tag = spec_tag;
@@ -1341,23 +1380,26 @@ void apply_cascade(Document& doc, const std::vector<Stylesheet>& sheets, int vie
             }
         };
 
-        auto consider_sheet = [&](const Stylesheet& sheet, bool user_agent) {
+        auto consider_sheet = [&](const Stylesheet& sheet, bool user_agent, bool backdrop = false) {
             for (auto& rule : sheet.rules) {
                 bool matched = false;
                 int bi = -1, bc = -1, bt = -1;
                 for (auto& sel : rule.selectors) {
-                    if (css_matches_selector(node, sel, &doc)) {
+                    if (css_matches_selector(node, sel, &doc, backdrop)) {
                         matched = true;
                         if (sel.spec_id > bi) { bi = sel.spec_id; bc = sel.spec_class; bt = sel.spec_tag; }
                         else if (sel.spec_id == bi && sel.spec_class > bc) { bc = sel.spec_class; bt = sel.spec_tag; }
                         else if (sel.spec_id == bi && sel.spec_class == bc && sel.spec_tag > bt) { bt = sel.spec_tag; }
                     }
                 }
-                if (matched) add_rule_decls(rule, bi, bc, bt, user_agent);
+                if (matched) add_rule_decls(rule, bi, bc, bt, user_agent, backdrop);
             }
         };
         consider_sheet(ua, true);
-        for (auto& sheet : sheets) consider_sheet(sheet, false);
+        for (auto& sheet : sheets) {
+            consider_sheet(sheet, false);
+            if (node->modal_dialog) consider_sheet(sheet, false, true);
+        }
 
         auto inline_decls = parse_inline_style(node->attr("style"));
         for (size_t k = 0; k < inline_decls.size(); k++) {
@@ -1392,25 +1434,43 @@ void apply_cascade(Document& doc, const std::vector<Stylesheet>& sheets, int vie
 
         // Custom properties cascade independently and are inherited.
         for (auto& it : items) {
-            if (util::starts_with(it.name, "--")) st.custom_props[it.name] = util::trim(it.value);
+            if (!it.backdrop && util::starts_with(it.name, "--")) st.custom_props[it.name] = util::trim(it.value);
         }
-        for (int pass = 0; pass < 8; pass++) {
-            bool changed = false;
-            for (auto& kv : st.custom_props) {
-                std::string nv = substitute_vars(kv.second, st.custom_props);
-                if (nv != kv.second) { kv.second = nv; changed = true; }
+        auto resolve_custom_properties = [](auto& properties) {
+            for (int pass = 0; pass < 8; ++pass) {
+                bool changed = false;
+                for (auto& kv : properties) {
+                    std::string value = substitute_vars(kv.second, properties);
+                    if (value != kv.second) { kv.second = std::move(value); changed = true; }
+                }
+                if (!changed) break;
             }
-            if (!changed) break;
-        }
+        };
+        resolve_custom_properties(st.custom_props);
 
+        std::optional<ComputedStyle> backdrop;
+        if (node->modal_dialog) {
+            backdrop.emplace();
+            backdrop->background = Color{0, 0, 0, 26};
+            backdrop->custom_props = st.custom_props;
+            for (const auto& it : items)
+                if (it.backdrop && util::starts_with(it.name, "--"))
+                    backdrop->custom_props[it.name] = util::trim(it.value);
+            resolve_custom_properties(backdrop->custom_props);
+        }
         for (auto& it : items) {
+            if (it.backdrop) {
+                if (it.name == "background" || it.name == "background-color" || it.name == "opacity")
+                    apply_property(*backdrop, it.name, substitute_vars(it.value, backdrop->custom_props), nullptr, node);
+                continue;
+            }
             if (util::starts_with(it.name, "--")) continue;
             std::string val = substitute_vars(it.value, st.custom_props);
             apply_property(st, it.name, val, parent_style, node);
         }
 
         for (auto& side : st.border) if (side.current_color) side.color = st.color;
-        if (node->has_attr("hidden")) st.display = Display::None;
+        if (collapsed || node->has_attr("hidden")) st.display = Display::None;
         // Positioned boxes and flex/grid items blockify inline outer display.
         // Normalize before descendants resolve styles/containing blocks.
         const bool blockified=st.position==Position::Absolute||st.position==Position::Fixed||
@@ -1419,8 +1479,18 @@ void apply_cascade(Document& doc, const std::vector<Stylesheet>& sheets, int vie
         st.display_none = st.display == Display::None;
 
         node->style = st;
-        for (auto* c : node->children) resolve(c, node);
+        if (backdrop) {
+            node->backdrop = backdrop->background;
+            node->backdrop.a = static_cast<uint8_t>(std::lround(node->backdrop.a * backdrop->opacity));
+        }
+        const bool closed_details = node->is_element("details") && !node->has_attr("open");
+        bool found_summary = false;
+        for (auto* child : node->children) {
+            const bool summary = closed_details && !found_summary && child->is_element("summary");
+            found_summary |= summary;
+            resolve(child, node, closed_details && !summary);
+        }
     };
 
-    resolve(doc.root, nullptr);
+    resolve(doc.root, nullptr, false);
 }

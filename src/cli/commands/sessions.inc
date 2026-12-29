@@ -43,6 +43,8 @@ CliSession::Action CliSession::sessions_command(const std::string &token, const 
       return Action::Handled;
     }
     session = std::move(resumed);
+    if (isolated_tool)
+      isolated_tool->permissions.set_session(session.id);
     conversation.project_memory = load_project_memory(opt.root);
     conversation.clear_draft();
     if (tui) {
@@ -80,6 +82,8 @@ CliSession::Action CliSession::sessions_command(const std::string &token, const 
     forked.transcript = transcript_tail(forked.transcript_path);
     forked.append_transcript("\n[forked session]\n");
     session = std::move(forked);
+    if (isolated_tool)
+      isolated_tool->permissions.set_session(session.id);
     conversation.project_memory = load_project_memory(opt.root);
     if (tui) {
       tui->set_thread_name("fork");

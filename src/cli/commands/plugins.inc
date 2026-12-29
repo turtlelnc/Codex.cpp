@@ -1,4 +1,17 @@
 CliSession::Action CliSession::plugins_command(const std::string &token, const std::string &args) {
+  if (token == "/plugin-permissions") {
+    try {
+      if (!isolated_tool)
+        say("Enable an isolated plugin to manage its permissions.");
+      else {
+        isolated_tool->permissions.set_session(session.id);
+        say(isolated_tool->permissions.manage(args));
+      }
+    } catch (const std::exception &e) {
+      say(e.what(), true);
+    }
+    return Action::Handled;
+  }
   if (token == "/plugin") {
     std::string report;
     for (const auto &service : plugin_runtime().inspect())

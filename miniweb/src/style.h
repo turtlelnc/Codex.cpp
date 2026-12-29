@@ -33,11 +33,14 @@ enum class TrackKind { Px, Percent, Fr, Auto, AutoFit };
 struct GridTrack {
     TrackKind kind = TrackKind::Auto;
     float value = 0;
+    Length minimum;
 };
 enum class Position { Static, Relative, Absolute, Fixed, Sticky };
 enum class TextAlign { Left, Right, Center, Justify };
+enum class OverflowWrap { Normal, BreakWord, Anywhere };
 enum class WhiteSpace { Normal, Pre, Nowrap, PreWrap };
 enum class Overflow { Visible, Hidden, Auto, Scroll, Clip };
+enum class OverscrollBehavior { Auto, Contain, None };
 enum class FlexDirection { Row, RowReverse, Column, ColumnReverse };
 enum class FlexWrap { NoWrap, Wrap, WrapReverse };
 enum class Justify { FlexStart, FlexEnd, Center, SpaceBetween, SpaceAround, SpaceEvenly };
@@ -96,6 +99,8 @@ struct ComputedStyle {
     Length line_height; // Auto == normal
     TextAlign text_align = TextAlign::Left;
     WhiteSpace white_space = WhiteSpace::Normal;
+    OverflowWrap overflow_wrap = OverflowWrap::Normal;
+    bool word_break_legacy = false;
     TextTransform text_transform = TextTransform::None;
     bool list_marker = true; // Supported list-style-type subset: disc / none.
     float letter_spacing = 0;
@@ -106,6 +111,7 @@ struct ComputedStyle {
     float opacity = 1.0f;
     Overflow overflow = Overflow::Visible;
     Overflow overflow_x = Overflow::Visible, overflow_y = Overflow::Visible;
+    OverscrollBehavior overscroll_x = OverscrollBehavior::Auto, overscroll_y = OverscrollBehavior::Auto;
     ObjectFit object_fit = ObjectFit::Fill;
 
     FlexDirection flex_direction = FlexDirection::Row;
@@ -156,6 +162,8 @@ inline ComputedStyle inherited_style(const ComputedStyle& parent) {
     st.line_height = parent.line_height;
     st.text_align = parent.text_align;
     st.white_space = parent.white_space;
+    st.overflow_wrap = parent.overflow_wrap;
+    st.word_break_legacy = parent.word_break_legacy;
     st.visibility = parent.visibility;
     st.letter_spacing = parent.letter_spacing;
     st.text_transform = parent.text_transform;

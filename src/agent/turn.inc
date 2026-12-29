@@ -26,6 +26,7 @@ struct TurnRunner {
   std::optional<FrontendBridge> &frontend;
   TurnState &conversation;
   std::string &err;
+  isolated_plugin::ReadTool *&isolated_tool;
   int operator()(const std::string &prompt, bool review_only = false, bool continuing = false) {
     try {
       auto result = plugin_call(
@@ -202,7 +203,7 @@ private:
     session.emit(EventKind::TurnStarted, "{\"task\":\"" + json_escape(user_prompt) + "\",\"sandbox\":\"" +
                                              sandbox_name(turn_policy.sandbox) + "\"}");
     conversation.pending_images.clear();
-    for (int step = 1; step <= opt.max_steps; ++step) {
+    for (uint64_t step = 1; !opt.max_steps || step <= *opt.max_steps; ++step) {
 #if !defined(_WIN32)
       if (tui_interrupt_requested) {
         plugin_turn_status = "interrupted";
@@ -372,6 +373,42 @@ private:
               tui->render("running tool...");
             } else
               std::cout << "[tool " << step << "] " << c.name << '\n';
+          }
+          if (isolated_tool && c.name == isolated_tool->name()) {
+            isolated_tool->permissions.set_session(session.id);
+            isolated_tool->prompt = {};
+            if (opt.json && opt.web_plugin_approval && !opt.no_tools)
+              isolated_tool->prompt = [&](const std::string &identity, const fs::path &root,
+                                          const fs::path &file, const fs::path &) {
+                const auto args =
+                    json_dump(plugin_object({{"permission", plugin_string("file.read")},
+                                             {"plugin_sha256", plugin_string(identity)},
+                                             {"path", plugin_string((root / file).u8string())}}));
+                session.emit(EventKind::ApprovalRequested,
+                             "{\"tool\":\"" + json_escape(c.name) + "\",\"call_id\":\"" +
+                                 json_escape(c.call_id) + "\",\"arguments\":\"" + json_escape(args) + "\"}");
+                const bool allowed = approve("Plugin file.read: " + args);
+                session.emit(EventKind::ApprovalDecision,
+                             std::string("{\"approved\":") + (allowed ? "true}" : "false}"));
+                return allowed ? plugin_permissions::Decision::Once : plugin_permissions::Decision::Deny;
+              };
+            else if (tui && !frontend && turn_policy.approval == ApprovalPolicy::OnRequest)
+              isolated_tool->prompt = [&](const std::string &identity, const fs::path &root,
+                                          const fs::path &file, const fs::path &directory) {
+                using plugin_permissions::Decision;
+                const auto body = "Plugin SHA-256 " + identity + "\nRead file " +
+                                  safe_terminal_text(json_escape((root / file).u8string())) +
+                                  "\nDirectory scope " +
+                                  safe_terminal_text(json_escape((root / directory).u8string()));
+                const int choice = tui->settings_menu(
+                    "Plugin file.read permission", body,
+                    {"Deny", "Allow once", "Allow file this session", "Allow directory this session",
+                     "Always allow this file", "Always allow this directory"},
+                    true);
+                if (choice < 1 || choice > 5)
+                  return Decision::Deny;
+                return static_cast<Decision>(choice);
+              };
           }
           ToolResult r = router.invoke(
               c, opt.root, turn_policy, session,

@@ -124,6 +124,8 @@ static void request_tui_interrupt(int){tui_interrupt_requested=1;}
 #include "src/plugins/plugin_creator.inc"
 #include "src/tools/preview.inc"
 #include "src/runtime/portable.inc"
+#include "src/plugins/permissions.inc"
+#include "src/plugins/isolated.inc"
 #include "src/runtime/update.inc"
 #include "src/cli/local_web.inc"
 #include "src/cli/settings_tui.inc"

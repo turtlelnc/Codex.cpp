@@ -171,6 +171,9 @@ module.exports.borders = async function compareBorders(page, fixture, miniPNG) {
             [10, 140],
             [70, 140],
             [130, 140],
+            [201, 141], [206, 146], [210, 150], [226, 142], [226, 162], [281, 141],
+            [307, 142], [330, 162], [307, 180], [282, 162],
+            [307, 162], [361, 141], [386, 142],
           ].map(([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data)),
         );
       }
@@ -183,4 +186,19 @@ module.exports.borders = async function compareBorders(page, fixture, miniPNG) {
     samples[1],
     'Border pixels differ from Chromium',
   );
+};
+
+module.exports.textWrap = async function compareTextWrap(page, probe) {
+  const { spawnSync } = require("node:child_process");
+  const fixture = path.resolve("miniweb/test/text-wrap.html");
+  const ids = ["normal", "anywhere", "break-word", "legacy", "pre", "pre-wrap", "nowrap", "unicode"];
+  const render = spawnSync(probe, ["--geometry", fixture, "640", ids.join(",")],
+    { encoding: "utf8", timeout: 10000 });
+  assert.equal(render.status, 0, render.stderr);
+  const native = JSON.parse(render.stdout);
+  await page.setViewportSize({ width: 640, height: 320 });
+  await page.setContent(fs.readFileSync(fixture, "utf8"));
+  const heights = await page.evaluate(ids => ids.map(id => document.getElementById(id).getBoundingClientRect().height), ids);
+  assert.deepEqual(heights, [24, 72, 72, 72, 24, 96, 24, 72]);
+  assert.deepEqual(ids.map(id => native[id][3]), heights, "Long text wrapping differs from Chromium");
 };

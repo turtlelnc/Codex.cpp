@@ -357,9 +357,19 @@
     }
     getAttributeNS(ns, n) { return this.getAttribute(n); }
     hasAttribute(n) { return !!N.hasAttr(this.__id, String(n)); }
-    setAttribute(n, v) { N.setAttr(this.__id, String(n), String(v)); }
+    setAttribute(n, v) {
+      n = String(n);
+      const opening = this.tagName === 'DETAILS' && n.toLowerCase() === 'open' && !this.open;
+      N.setAttr(this.__id, n, String(v));
+      if (opening) queueDetailsToggle(this, false);
+    }
     setAttributeNS(ns, n, v) { this.setAttribute(n, v); }
-    removeAttribute(n) { N.removeAttr(this.__id, String(n)); }
+    removeAttribute(n) {
+      n = String(n);
+      const closing = this.tagName === 'DETAILS' && n.toLowerCase() === 'open' && this.open;
+      N.removeAttr(this.__id, n);
+      if (closing) queueDetailsToggle(this, true);
+    }
     removeAttributeNS(ns, n) { this.removeAttribute(n); }
     toggleAttribute(n, force) {
       if (force === undefined) {
@@ -399,6 +409,15 @@
         var n = arguments[i];
         this.appendChild(typeof n === 'string' ? document.createTextNode(n) : n);
       }
+    }
+    replaceChildren(...items) {
+      const children = items.map(item => item instanceof Node ? item : document.createTextNode(String(item)));
+      for (const child of children) {
+        const nodes = child.__fragment ? child.childNodes : [child];
+        if (nodes.some(node => node.contains(this))) throw new Error('Cannot insert an ancestor');
+      }
+      this.textContent = '';
+      for (const child of children) this.appendChild(child);
     }
     prepend() {
       var first = this.firstChild;
@@ -490,6 +509,8 @@
     set defaultChecked(v) { if(v)this.setAttribute('checked','');else this.removeAttribute('checked'); }
     get disabled() { return this.hasAttribute('disabled'); }
     set disabled(v) { if (v) this.setAttribute('disabled', ''); else this.removeAttribute('disabled'); }
+    get open() { return this.hasAttribute('open'); }
+    set open(v) { this.toggleAttribute('open', !!v); }
     get hidden() { return this.getAttribute('hidden')==='until-found'?'until-found':this.hasAttribute('hidden'); }
     set hidden(v) { if(v)this.setAttribute('hidden',v==='until-found'?'until-found':'');else this.removeAttribute('hidden'); }
     get selected() { return this.hasAttribute('selected'); }
@@ -597,6 +618,38 @@
     getSelection() { N.unsupported('document.getSelection', 'selection API is not implemented'); return { rangeCount: 0, toString: function () { return ''; }, removeAllRanges: function () {} }; }
   }
 
+  function currentModal() { return wrap(N.modalDialog()); }
+  function inModal(node) {
+    const dialog = currentModal();
+    return !dialog || node === dialog || dialog.contains(node);
+  }
+  class HTMLDialogElement extends Element {
+    get open() { return this.hasAttribute('open'); }
+    set open(value) { this.toggleAttribute('open', !!value); }
+    showModal() {
+      if (this.open && N.modalDialog(this.__id)) return;
+      if (this.open || !this.isConnected) throw new Error('Cannot open dialog modally');
+      this.__dialogOpener = document.activeElement;
+      this.open = true;
+      N.modalDialog(this.__id, true);
+      const controls = this.querySelectorAll('button,input,textarea,select,a,[tabindex]');
+      const target = controls.find(node => node.hasAttribute('autofocus') && focusable(node)) || controls.find(focusable);
+      focusControl(target || this, true);
+    }
+    close(value) {
+      if (!this.open) return;
+      if (value !== undefined) this.returnValue = String(value);
+      const wasModal = N.modalDialog(this.__id);
+      this.open = false;
+      const opener = this.__dialogOpener;
+      this.__dialogOpener = null;
+      if (wasModal && (!activeControl || this.contains(activeControl) || activeControl === this))
+        focusControl(opener && focusable(opener) ? opener : null, true);
+      this.dispatchEvent(new Event('close'));
+    }
+  }
+  globalThis.HTMLDialogElement = HTMLDialogElement;
+
   function wrap(id) {
     id = id | 0;
     if (id <= 0) return null;
@@ -605,7 +658,7 @@
     var type = N.nodeType(id);
     var n;
     if (type === 9) n = document;
-    else if (type === 1) n = new Element(id);
+    else if (type === 1) n = N.tagName(id) === 'dialog' ? new HTMLDialogElement(id) : new Element(id);
     else if (type === 3) n = new Text(id);
     else if (type === 8) n = new Comment(id);
     else n = new Node(id);
@@ -671,7 +724,7 @@
     });
   }
   var eventNames = ['click', 'dblclick', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout',
-                    'input', 'change', 'submit', 'reset', 'keydown', 'keyup', 'keypress', 'focus', 'blur',
+                    'input', 'change', 'submit', 'reset', 'keydown', 'keyup', 'keypress', 'focus', 'blur', 'toggle',
                     'load', 'error', 'scroll', 'wheel', 'touchstart', 'touchend', 'touchmove', 'pointerdown',
                     'pointerup', 'pointermove', 'animationend', 'transitionend'];
   for (var ei = 0; ei < eventNames.length; ei++) defineEventProp(Element.prototype, eventNames[ei]);
@@ -835,7 +888,11 @@
       var allowedX=/^(auto|scroll)$/.test(style.overflowX)?dx:0,allowedY=/^(auto|scroll)$/.test(style.overflowY)?dy:0;
       if((allowedX&&state[2]>state[4])||(allowedY&&state[3]>state[5])){
         var x=n.scrollLeft,y=n.scrollTop;n.scrollBy(allowedX,allowedY);if(x!==n.scrollLeft||y!==n.scrollTop)return;
-      }n=n.parentElement;
+      }
+      if (/^(auto|scroll|hidden)$/.test(style.overflowX) && style.overscrollBehaviorX !== 'auto') dx = 0;
+      if (/^(auto|scroll|hidden)$/.test(style.overflowY) && style.overscrollBehaviorY !== 'auto') dy = 0;
+      if (!dx && !dy) return;
+      n=n.parentElement;
     }
     var root=document.documentElement,style=getComputedStyle(root);
     root.scrollBy(/^(visible|auto|scroll)$/.test(style.overflowX)?dx:0,/^(visible|auto|scroll)$/.test(style.overflowY)?dy:0);
@@ -1497,26 +1554,38 @@
   // User interaction defaults live here, separate from synthetic dispatchEvent.
   var activeControl = null;
   var focusRevision = 0;
-  function formDisabled(n) {
-    for(var p=n;p && p.nodeType===1;p=p.parentElement) {
-      if(!p.hasAttribute('disabled'))continue;
-      if(p.tagName==='FIELDSET') {
-        var legend=p.children.find(function(c){return c.tagName==='LEGEND';});
-        if(legend && legend.contains(n))continue;
-        return true;
-      }
-      if(/^(INPUT|BUTTON|SELECT|TEXTAREA|OPTION|OPTGROUP)$/.test(p.tagName))return true;
-    }
-    return false;
-  }
+  function formDisabled(n) { return n && N.formDisabled(n.__id); }
   function enabled(n) {
     if(!n || formDisabled(n))return false;
     for (var p = n; p && p.nodeType === 1; p = p.parentElement)
       if (p.hasAttribute('hidden') || getComputedStyle(p).display === 'none') return false;
     return !!(n && n.isConnected && getComputedStyle(n).visibility !== 'hidden');
   }
+  function firstSummary(details) {
+    return details.children.find(child => child.tagName === 'SUMMARY');
+  }
+  function fallbackDisclosure(node) {
+    return node.tagName === 'DETAILS' && !firstSummary(node);
+  }
+  function detailsFor(summary) {
+    const details = summary && summary.parentElement;
+    return details && details.tagName === 'DETAILS' &&
+      firstSummary(details) === summary ? details : null;
+  }
+  const pendingDetailsToggles = new WeakMap();
+  function queueDetailsToggle(details, wasOpen) {
+    if (pendingDetailsToggles.has(details)) return;
+    pendingDetailsToggles.set(details, wasOpen);
+    setTimeout(() => {
+      const event = new Event('toggle');
+      event.oldState = pendingDetailsToggles.get(details) ? 'open' : 'closed';
+      event.newState = details.open ? 'open' : 'closed';
+      pendingDetailsToggles.delete(details);
+      details.dispatchEvent(event);
+    }, 0);
+  }
   function focusable(n) {
-    return enabled(n) && n.type !== 'hidden' && (/^(INPUT|TEXTAREA|BUTTON|SELECT)$/.test(n.tagName) || n.hasAttribute('tabindex') || (n.tagName === 'A' && n.hasAttribute('href')));
+    return enabled(n) && inModal(n) && n.type !== 'hidden' && (n === currentModal() || (n.tagName === 'SUMMARY' && detailsFor(n)) || fallbackDisclosure(n) || /^(INPUT|TEXTAREA|BUTTON|SELECT)$/.test(n.tagName) || n.hasAttribute('tabindex') || (n.tagName === 'A' && n.hasAttribute('href')));
   }
   function forgetDetachedFocus() {
     if(activeControl && N.focusControl()!==activeControl.__id) {
@@ -1604,7 +1673,8 @@
   function activatable(n) {
     return !!n && !formDisabled(n);
   }
-  function activate(n, x, y, pointer) {
+  function activate(n, x, y, pointer, fallbackSummary) {
+    if (pointer && !inModal(n)) return false;
     if (!activatable(n) || (pointer && !enabled(n))) return false;
     if (pointer) {
       var down = n.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
@@ -1625,6 +1695,11 @@
     if (check) control.checked = !previous;
     var accepted = n.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
     if (!accepted) { if (check) control.checked = previous; return true; }
+    const summary = n.closest('summary');
+    const details = detailsFor(summary);
+    const interactive = details && n.closest('button,input,textarea,select,a[href],label');
+    if (details && !(interactive && summary.contains(interactive))) details.open = !details.open;
+    if (fallbackSummary && fallbackDisclosure(n)) n.open = !n.open;
     if (check && control.checked !== previous) {
       control.dispatchEvent(new Event('input', { bubbles: true }));
       control.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1673,21 +1748,27 @@
     return true;
   }
   globalThis.__mwDispatchBackground = function(x,y) { return activate(document.documentElement,x,y,true); };
-  globalThis.__mwDispatchClick = function (id, x, y) { return activate(wrap(id | 0), x || 0, y || 0, true); };
+  globalThis.__mwDispatchClick = function (id, x, y, fallbackSummary) { return activate(wrap(id | 0), x || 0, y || 0, true, fallbackSummary); };
   globalThis.__mwType = function (text) { if (!insertText(String(text), 'insertText')) throw new Error('No editable focused control'); };
   globalThis.__mwKey = function (key) {
     var shift = key === 'Shift+Tab'; if (shift) key = 'Tab';
     var n = document.activeElement;
-    if (n.dispatchEvent(new KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true, shiftKey: shift })) && enabled(n)) {
-      if (key === 'Tab') {
-        var list = document.querySelectorAll('input,textarea,button,select,a,[tabindex]').filter(function (e) { return focusable(e) && Number(e.getAttribute('tabindex') || 0) >= 0; });
+    const disclosureSpace = key === ' ' && ((n.tagName === 'SUMMARY' && !!detailsFor(n)) || fallbackDisclosure(n));
+    const pressed = n.dispatchEvent(new KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true, shiftKey: shift }));
+    if (pressed && enabled(n) && !disclosureSpace) {
+      if (key === 'Escape' && currentModal()) {
+        const dialog = currentModal();
+        if (dialog.dispatchEvent(new Event('cancel', {cancelable:true}))) dialog.close();
+      } else if (key === 'Tab') {
+        var list = document.querySelectorAll('input,textarea,button,select,a,summary,details,[tabindex]').filter(function (e) { return focusable(e) && Number(e.getAttribute('tabindex') || 0) >= 0; });
         list.sort(function (a, b) { var x = Number(a.getAttribute('tabindex')) || 0, y = Number(b.getAttribute('tabindex')) || 0; return (x > 0 ? x : Infinity) - (y > 0 ? y : Infinity); });
         if (list.length) { var index = list.indexOf(n), next = list[(index < 0 ? (shift ? list.length - 1 : 0) : index + (shift ? -1 : 1) + list.length) % list.length]; focusControl(next); if (next===activeControl && next.tagName === 'INPUT' && editable(next)) { next.selectionStart = 0; next.selectionEnd = next.value.length; } }
       } else if (key === 'Backspace') insertText('', 'deleteContentBackward');
       else if (key === 'Delete') insertText('', 'deleteContentForward');
+      else if (key === 'Enter' && fallbackDisclosure(n)) activate(n, 0, 0, false, true);
       else if (key === 'Enter') {
         if (n.tagName === 'TEXTAREA') insertText('\n', 'insertLineBreak');
-        else if (n.tagName === 'BUTTON' || (n.tagName === 'INPUT' && /^(button|submit|reset)$/.test(n.type))) n.click();
+        else if ((n.tagName === 'SUMMARY' && detailsFor(n)) || n.tagName === 'BUTTON' || (n.tagName === 'INPUT' && /^(button|submit|reset)$/.test(n.type))) n.click();
         else if (n.tagName === 'INPUT' && /^(|text|search|email|url|tel|password)$/.test(n.type)) implicitSubmit(n);
       } else if (key === ' ' && (n.tagName === 'BUTTON' || (n.tagName === 'INPUT' && /^(button|submit|reset|checkbox|radio)$/.test(n.type)))) n.click();
       else if (key === ' ' && editable(n)) insertText(' ', 'insertText');
@@ -1702,7 +1783,11 @@
         n.selectionStart = n.selectionEnd = pos;
       }
     }
-    document.activeElement.dispatchEvent(new KeyboardEvent('keyup', { key: key, bubbles: true, shiftKey: shift }));
+    const released = document.activeElement.dispatchEvent(new KeyboardEvent('keyup', {
+      key: key, bubbles: true, cancelable: disclosureSpace, shiftKey: shift
+    }));
+    if (disclosureSpace && pressed && released && n === document.activeElement && enabled(n))
+      activate(n, 0, 0, false, fallbackDisclosure(n));
   };
 
 })();

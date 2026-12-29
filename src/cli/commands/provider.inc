@@ -2,24 +2,13 @@ CliSession::Action CliSession::provider_command(const std::string &token, const 
   if (token == "/provider") {
     std::string selected = args;
     const std::vector<std::string> names = {"codex", "openai", "deepseek", "custom"};
-    if (selected.empty() && tui) {
-      std::vector<std::string> labels = {"codex — ChatGPT subscription", "openai — OpenAI API",
-                                         "deepseek — DeepSeek API", "custom — OpenAI-compatible endpoint"};
-      size_t current = 0;
-      for (size_t i = 0; i < names.size(); ++i)
-        if (names[i] == opt.provider) {
-          current = i;
-          labels[i] += " (current)";
-        }
-      const int choice = tui->choose("Choose provider", labels, current);
-      if (choice < 0)
-        return Action::Handled;
-      selected = names[static_cast<size_t>(choice)];
-    }
     if (selected.empty()) {
       say("Current provider: " + opt.provider +
-          "\nUsage: /provider codex|openai|deepseek|custom\nCustom uses CODEX_CPP_BASE_URL, "
-          "CODEX_CPP_MODEL and CODEX_CPP_API_KEY_ENV, or the initial CLI configuration.");
+          "\nTo list, add or select saved providers, start codex-cpp --ui tui and enter /provider, or use "
+          "WebUI > Settings > Providers." +
+          std::string("\nUsage: /provider codex|openai|deepseek|custom. Custom uses the initial CLI "
+                      "configuration or CODEX_CPP_BASE_URL, CODEX_CPP_MODEL and CODEX_CPP_API_KEY_ENV. "
+                      "Supply saved keys through the masked provider form."));
       return Action::Handled;
     }
     if (std::find(names.begin(), names.end(), selected) == names.end()) {
@@ -33,7 +22,7 @@ CliSession::Action CliSession::provider_command(const std::string &token, const 
     Options next;
     auto prior = provider_profiles.find(selected);
     if (prior != provider_profiles.end())
-      next = prior->second;
+      next = prior->second.options;
     else {
       next.provider = selected;
       std::string error;
@@ -45,7 +34,11 @@ CliSession::Action CliSession::provider_command(const std::string &token, const 
     // Cache only after validation; never carry one provider's credentials to another.
     opt.model = api.model;
     opt.reasoning_effort = api.reasoning_effort;
-    provider_profiles[opt.provider] = opt;
+    const std::string next_key =
+        prior != provider_profiles.end() ? prior->second.key : getenv_or(next.api_key_env.c_str());
+    const std::string next_id = prior != provider_profiles.end() ? prior->second.id : "cli";
+    provider_profiles[opt.provider] = {opt, api.api_key, active_provider};
+    active_provider = next_id;
     opt.provider = next.provider;
     opt.base_url = next.base_url;
     opt.model = next.model;
@@ -59,7 +52,7 @@ CliSession::Action CliSession::provider_command(const std::string &token, const 
     api.style = opt.api_style;
     api.reasoning_effort = opt.reasoning_effort;
     api.no_api_key = opt.no_api_key;
-    api.api_key = opt.no_api_key ? "" : getenv_or(opt.api_key_env.c_str());
+    api.api_key = opt.no_api_key ? "" : next_key;
     api.chatgpt_auth = opt.provider == "codex";
     api.wait_quota = api.chatgpt_auth && opt.wait_quota;
     while (!api.base_url.empty() && api.base_url.back() == '/')

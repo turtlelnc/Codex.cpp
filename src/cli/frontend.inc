@@ -32,6 +32,8 @@ bool CliSession::start_frontend() {
       if (!init_session(next, opt.root, opt.json, id, why, &session))
         throw std::runtime_error(why);
       session = std::move(next);
+      if (isolated_tool)
+        isolated_tool->permissions.set_session(session.id);
       frontend->actions.clear();
       frontend->steering.clear();
       conversation.project_memory = load_project_memory(opt.root);

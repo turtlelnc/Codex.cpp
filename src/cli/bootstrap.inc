@@ -1,5 +1,7 @@
-static std::string register_tools(ToolRouter &router, const Options &opt,
-                                  std::vector<std::shared_ptr<McpServer>> &mcp_servers) {
+static std::optional<std::string>
+register_tools(ToolRouter &router, const Options &opt, std::vector<std::shared_ptr<McpServer>> &mcp_servers,
+               std::optional<isolated_plugin::ManifestModule> &isolated_manifest,
+               isolated_plugin::ReadTool *&isolated_tool) {
   if (std::any_of(plugins.entries.begin(), plugins.entries.end(),
                   [](const Plugin &p) { return p.enabled && p.manifest.get("ui"); }))
     router.add<PluginUiTool>();
@@ -15,6 +17,25 @@ static std::string register_tools(ToolRouter &router, const Options &opt,
   router.add<PluginCheckTool>();
   router.add<PluginBuildTool>();
   router.add<PluginTestTool>();
+  router.add<PreviewSessionTool>();
+  router.add_alias("preview_session", "computer_use");
+  if (isolated_manifest || !opt.isolated_plugin_library.empty()) {
+    try {
+      if (isolated_manifest && !opt.isolated_plugin_library.empty())
+        throw std::runtime_error("Choose one isolated plugin entry point");
+      auto tool = isolated_manifest
+                      ? std::make_unique<isolated_plugin::ReadTool>(std::move(*isolated_manifest), opt.root)
+                      : std::make_unique<isolated_plugin::ReadTool>(opt.isolated_plugin_library, opt.root);
+      if (router.find(tool->name()) || tool->name() == "preview_screenshot" ||
+          tool->name() == "design_review" || tool->name() == "plugin_ui")
+        throw std::runtime_error("Isolated plugin name conflicts with a built-in tool");
+      isolated_tool = tool.get();
+      router.add_dynamic(std::move(tool));
+    } catch (const std::exception &e) {
+      std::cerr << "Isolated plugin: " << e.what() << '\n';
+      return {};
+    }
+  }
   for (const auto &tool : plugin_tools)
     router.add_dynamic(std::make_unique<PluginTool>(tool));
   fs::path mcp_config =

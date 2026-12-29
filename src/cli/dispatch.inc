@@ -1,4 +1,4 @@
-static int run_cli(int argc, char **argv) {
+static int run_cli(int argc, char **argv, std::optional<isolated_plugin::ManifestModule> &isolated_manifest) {
   std::string err;
   auto parsed = parse_options(argc, argv, err);
   if (!parsed) {
@@ -91,7 +91,7 @@ static int run_cli(int argc, char **argv) {
     }
     return own_device_login(err) ? (std::cout << "Signed in.\n", 0) : (std::cerr << err << '\n', 3);
   }
-  return CliSession(opt, err, argv).run(argc);
+  return CliSession(opt, err, argv).run(argc, isolated_manifest);
 }
 int codex_runtime_main(int argc, char **argv) {
 #if defined(_WIN32)
@@ -113,6 +113,8 @@ int codex_runtime_main(int argc, char **argv) {
   argc = wide_count;
   argv = utf8_pointers.data();
 #endif
+  if (argc > 1 && std::string(argv[1]) == "--isolated-plugin-worker")
+    return isolated_plugin::worker(argc, argv);
   if (argc > 1 && std::string(argv[1]) == "--miniweb-worker")
     return codex_miniweb_worker(argc, argv);
   if (argc > 1 && std::string(argv[1]) == "--miniweb-session-worker")
@@ -127,6 +129,15 @@ int codex_runtime_main(int argc, char **argv) {
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 2;
+  }
+  if (argc > 2 && std::string(argv[1]) == "plugin" && std::string(argv[2]) == "isolated-run") {
+    try {
+      portable::activate();
+      return isolated_plugin::cli(argc, argv);
+    } catch (const std::exception &e) {
+      std::cerr << e.what() << '\n';
+      return 2;
+    }
   }
   if (argc > 1 && std::string(argv[1]) == "preview") {
     try {
@@ -161,10 +172,43 @@ int codex_runtime_main(int argc, char **argv) {
   if (argc > 1 && std::string(argv[1]) == "--native-git-command")
     return native_web::git_command_main(argc, argv);
   std::vector<char *> plugin_arguments_storage;
+  std::optional<isolated_plugin::ManifestModule> isolated_manifest;
   try {
     plugin_arguments(argc, argv, plugin_arguments_storage);
     plugin_creator_self = native_web::executable(argv[0]);
-    plugin_boot();
+    if (!plugin_manifests.empty()) {
+      for (int i = 1; i < argc && std::string_view(argv[i]) != "--"; ++i)
+        if (std::string_view(argv[i]) == "--isolated-plugin")
+          throw std::runtime_error("Choose one isolated plugin entry point");
+    }
+    for (const auto &manifest : plugin_manifests) {
+      const auto path = fs::u8path(manifest);
+      const auto definition =
+          plugin_json(creator_read(fs::canonical(path.parent_path()), path.filename().u8string(), 65536));
+      if (!definition || definition->kind != Json::Object)
+        throw std::runtime_error("Invalid plugin manifest");
+      if (!definition->get("isolated_read"))
+        continue;
+      if (plugin_manifests.size() != 1)
+        throw std::runtime_error("An isolated manifest must be the only plugin manifest");
+      const std::string command = argc > 1 ? argv[1] : "";
+      if (command == "serve" || command == "connect" || command == "plugin")
+        throw std::runtime_error("Isolated plugin manifests require the local CLI or local WebUI");
+      const auto reviewed = plugin_reviews.find(manifest);
+      isolated_manifest =
+          isolated_plugin::read_manifest(path, reviewed == plugin_reviews.end() ? "" : reviewed->second);
+      if (command == "web") {
+        if (!sandbox_available())
+          throw std::runtime_error("Isolated WebUI plugin requires an OS sandbox: " +
+                                   ManagedProcess::backend());
+        web_isolated_plugin.emplace(manifest, isolated_manifest->fingerprint);
+      }
+    }
+    if (isolated_manifest) {
+      plugin_builtins();
+      plugin_runtime().freeze();
+    } else
+      plugin_boot();
     portable::activate();
     if (argc > 1 && std::string(argv[1]) == "plugin") {
       if (argc == 3 && std::string(argv[2]) == "inspect") {
@@ -181,5 +225,5 @@ int codex_runtime_main(int argc, char **argv) {
     return launch_web(argc, argv);
   if (argc > 1 && std::string(argv[1]) == "connect")
     return connect_remote(argc, argv);
-  return run_cli(argc, argv);
+  return run_cli(argc, argv, isolated_manifest);
 }

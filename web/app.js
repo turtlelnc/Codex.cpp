@@ -48,9 +48,9 @@ async function http(path, body, wire = 1) {
     headers: {'Content-Type': 'application/json', 'X-CSRF-Token': state.user?.csrf || '', 'X-Codex-Protocol': String(wire)},
     body: JSON.stringify(body),
   };
-  const controller = new AbortController();
-  options.signal = controller.signal;
-  const timeout = setTimeout(() => controller.abort(), 35000);
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  if (controller) options.signal = controller.signal;
+  const timeout = controller ? setTimeout(() => controller.abort(), 35000) : null;
   let response, data;
   try {
     response = await fetch(path, options);
@@ -58,7 +58,7 @@ async function http(path, body, wire = 1) {
   } catch (error) {
     if (generation !== state.generation) throw Error(STALE);
     const failure=error.name === 'AbortError' ? Error('请求超时，请检查连接后重试') : error;failure.network=true;throw failure;
-  } finally { clearTimeout(timeout); }
+  } finally { if (timeout !== null) clearTimeout(timeout); }
   if (generation !== state.generation) throw Error(STALE);
   if (response.status === 401) { $('workspace').hidden = true; $('host-login').hidden = false; throw new Error('请登录服务器工作区'); }
   if (!response.ok) {const failure=new Error(data.error || '请求失败');failure.network=[408,429,500,502,503,504].includes(response.status);throw failure;}
@@ -141,7 +141,7 @@ onClick('dialog-close', () => $('dialog').close());
 onClick('dialog-cancel', () => $('dialog').close());
 
 /* ---------- 设置与缓存的模型建议 ---------- */
-const preferences = { loaded: false, side_chat: true, auto_suggestions: false, carry_reasoning: false };
+const preferences = { loaded: false, side_chat: true, auto_suggestions: false, carry_reasoning: false, max_steps: "" };
 const suggestions = {
   cache: null,
   node: el('section', undefined, 'next-steps'),
@@ -156,9 +156,12 @@ function applyPreferences(value) {
     side_chat: value.side_chat !== false,
     auto_suggestions: value.auto_suggestions === true,
     carry_reasoning: value.carry_reasoning === true,
+    max_steps: typeof value.max_steps === "string" ? value.max_steps : "",
   });
   $('preference-reasoning').disabled = !state.user?.protocol?.capabilities?.includes('settings.reasoning.v1');
   $('preference-reasoning').checked = preferences.carry_reasoning;
+  $('preference-steps').disabled = !state.user?.protocol?.capabilities?.includes('settings.steps.v1');
+  $('preference-steps').value = preferences.max_steps;
   $('preference-reasoning').title = $('preference-reasoning').disabled?'当前服务器尚未支持推理回传设置':'';
   $('preference-side').disabled = false;
   $('preference-suggestions').disabled = false;
@@ -174,6 +177,7 @@ async function loadPreferences() {
     !state.user?.protocol?.capabilities?.includes('suggestions.v1')
   ) {
     $('preference-reasoning').disabled = true;
+    $('preference-steps').disabled = true;
     $('preference-side').disabled = true;
     $('preference-suggestions').disabled = true;
     return;
@@ -186,12 +190,13 @@ for (const [id, name] of [
   ['preference-side', 'side_chat'],
   ['preference-suggestions', 'auto_suggestions'],
   ['preference-reasoning', 'carry_reasoning'],
+  ['preference-steps', 'max_steps'],
 ])
   $(id).onchange = async () => {
     const input = $(id),
-      value = input.checked,
+      value = input.type === "checkbox" ? input.checked : input.value.trim(),
       generation = state.generation;
-    for(const id of ['preference-side','preference-suggestions','preference-reasoning'])$(id).disabled=true;
+    for(const id of ['preference-side','preference-suggestions','preference-reasoning','preference-steps'])$(id).disabled=true;
     try {
       const next = await rpc('preferences_save', { [name]: value });
       if (generation !== state.generation) return;
@@ -200,7 +205,6 @@ for (const [id, name] of [
       suggestions.lastActivity = Date.now();
     } catch (e) {
       if(generation!==state.generation)return;
-      input.checked = !value;
       $('preference-status').textContent = e.message;
     } finally {
       if(generation===state.generation)applyPreferences(preferences);
@@ -714,7 +718,7 @@ function creatorReviewCard(data, probe) {
   const status = data.kind === 'native'
     ? !data.built ? '等待构建 · 未启用' : probed ? '隔离加载测试通过 · 功能仍待验证 · 未启用' : '静态结构检查通过 · 尚未测试原生加载'
     : '静态结构检查通过 · 界面行为尚未验证 · 未启用';
-  node.append(el('p', data.enabled ? status.replace('未启用', '同 ID 模组已加载，更改需重启') : status), el('p', data.kind === 'native' ? '原生插件拥有宿主权限；请审阅源代码和实际功能，再手动重启启用。多人服务由管理员配置。' : '网页插件可访问当前会话；请审阅并验证界面，再手动重启启用。多人服务由管理员配置。'));
+  node.append(el('p', data.enabled ? status.replace('未启用', '同 ID 模组已加载，更改需重启') : status), el('p', data.isolated_read ? '此工具在独立沙箱中运行。读取文件仍需 Core 授权。' : data.kind === 'native' ? '原生插件拥有宿主权限；请审阅源代码和实际功能，再手动重启启用。多人服务由管理员配置。' : '网页插件可访问当前会话；请审阅并验证界面，再手动重启启用。多人服务由管理员配置。'));
   if (data.review_sha256) node.append(el('p', '审阅指纹 ' + data.review_sha256.slice(0, 16) + '… · 启动时校验 · 不代表安全审查或启用授权'));
   const actions = el('div', undefined, 'creator-actions');
   const inspect = el('button', '查看清单'); inspect.type = 'button';
@@ -806,7 +810,7 @@ function userBubbleBuiltin(text) {
 // Only new text animates, with at most 16 groups per update.
 const streamReducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const streamSegmenter =
-  typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  typeof globalThis.Intl?.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 function streamMarkup(text) {
   const body = markdown(text),
     walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
@@ -1177,11 +1181,12 @@ function buildChat(snap, wasBusy = false) {
       const status = toolStatus(row, snap, toolEvents);
       const awaiting = status === 'approval';
       matched ||= awaiting;
-      const node = cached(key, [row, status], () =>
+      const args = awaiting ? (pending.arguments ?? row.args) : row.args;
+      const node = cached(key, [row, status, args], () =>
         toolCard(
           row.id,
           row.name,
-          row.args,
+          args,
           row.output,
           awaiting,
           status,

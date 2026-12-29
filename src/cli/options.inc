@@ -1,16 +1,28 @@
 // ---------- CLI ----------
+static std::optional<uint64_t> parse_agent_step_limit(const std::string &value) {
+  if (value == "unlimited")
+    return std::nullopt;
+  if (!value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string::npos) {
+    const int limit = std::stoi(value);
+    if (limit >= 1 && limit <= 512)
+      return static_cast<uint64_t>(limit);
+  }
+  throw std::runtime_error("--max-steps must be an integer from 1 to 512 or unlimited");
+}
+
 struct Options {
   fs::path root = fs::current_path();
-  fs::path mcp_config, session_store;
+  fs::path mcp_config, session_store, isolated_plugin_library;
   RuntimePolicy policy;
   bool json = false;
+  bool web_plugin_approval = false;
   bool list_sessions = false;
   bool interactive = false;
   UiMode ui_mode = UiMode::Auto;
   std::string frontend;
   bool unsafe_execution = false;
   bool no_api_key = false, no_tools = false, design = false;
-  int max_steps = 64;
+  std::optional<uint64_t> max_steps = 64;
   ApiStyle api_style = ApiStyle::Responses;
   std::string provider = "codex";
   std::string base_url;
@@ -42,8 +54,9 @@ Portable data (prefix options must precede other options):
   update check|download|stage|status|install|rollback  verified, opt-in updates
 
 Plugin modules (before the command/options):
-  --plugin /absolute/plugin.json  load a trusted native/WebUI bundle; repeatable
-  --plugin-reviewed /absolute/plugin.json SHA256  verify Creator review and load a private snapshot
+  --team-adapter /absolute/catalog.json  enable a declarative team protocol adapter
+  --plugin /absolute/plugin.json  load a manifest (isolated_read for the isolated CLI pilot)
+  --plugin-reviewed /absolute/plugin.json SHA256  require the reviewed package fingerprint
   plugin inspect                  show active service owners and replacement layers
   plugin scaffold PATH ID [native|web]  create a plugin starter in the current workspace
   plugin check|build|test PATH     review, sandbox-build or isolate-probe a plugin
@@ -86,7 +99,8 @@ Agent options:
   --output-reserve N            reserved output tokens (default min(4096, window/8))
   --design                      enable Design instructions and review
   --no-tools                    discussion-only mode; reject tool calls
-  --max-steps N                 agent step limit (default: 64)
+  --max-steps N|unlimited       per-turn agent step limit (default: 64)
+  --isolated-plugin ABSOLUTE_LIBRARY  enable the isolated read-only plugin tool
   --mcp-config PATH             trusted MCP stdio server configuration JSON
   --image PATH                  attach an image to the next prompt (repeatable)
   -h, --help
@@ -141,6 +155,14 @@ static std::optional<Options> parse_options(int argc, char **argv, std::string &
       o.session_store = fs::absolute(fs::u8path(argv[++i]));
       continue;
     }
+    if (a == "--isolated-plugin") {
+      if (i + 1 == argc) {
+        err = "Missing isolated plugin library";
+        return std::nullopt;
+      }
+      o.isolated_plugin_library = fs::u8path(argv[++i]);
+      continue;
+    }
     if (a == "--mcp-config" && i + 1 < argc) {
       o.mcp_config = argv[++i];
       continue;
@@ -167,6 +189,10 @@ static std::optional<Options> parse_options(int argc, char **argv, std::string &
     }
     if (a == "--design") {
       o.design = true;
+      continue;
+    }
+    if (a == "--web-plugin-approval") {
+      o.web_plugin_approval = true;
       continue;
     }
     if (a == "--no-tools") {
@@ -317,15 +343,15 @@ static std::optional<Options> parse_options(int argc, char **argv, std::string &
       }
       continue;
     }
-    if (a == "--max-steps" && i + 1 < argc) {
-      try {
-        o.max_steps = std::stoi(argv[++i]);
-      } catch (...) {
-        err = "invalid --max-steps";
+    if (a == "--max-steps") {
+      if (i + 1 >= argc) {
+        err = "--max-steps requires an integer from 1 to 512 or unlimited";
         return std::nullopt;
       }
-      if (o.max_steps < 1 || o.max_steps > 512) {
-        err = "--max-steps must be 1..512";
+      try {
+        o.max_steps = parse_agent_step_limit(argv[++i]);
+      } catch (const std::exception &error) {
+        err = error.what();
         return std::nullopt;
       }
       continue;

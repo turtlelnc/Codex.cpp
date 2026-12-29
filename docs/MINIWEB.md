@@ -12,7 +12,7 @@ codex-cpp preview shot index.html -o mobile.png --width 390 --height 844
 codex-cpp preview shot index.html -o clicked.png --click 100,150
 ```
 
-The Agent tool `preview_screenshot` returns a PNG observation for vision-capable models. Each call reloads the document, runs scripts and replays up to 16 clicks in order. Calls do not share a browser session, cookies or storage. The one-shot tool does not accept keyboard input or scrolling; use `preview_session` below for bounded persistent form interaction. Neither tool provides full-page capture. TUI receives textual tool results; WebUI provides collapsed image results, retained after reload. The image uses ordinary provider context/input tokens; no independent model call is added.
+The Agent tool `preview_screenshot` returns a PNG observation for vision-capable models. Each call reloads the document, runs scripts and replays up to 16 clicks in order. Calls do not share a browser session, cookies or storage. The one-shot tool does not accept keyboard input or scrolling; use `computer_use` below for bounded persistent form interaction. Neither tool provides full-page capture. TUI receives textual tool results; WebUI provides collapsed image results, retained after reload. The image uses ordinary provider context/input tokens; no independent model call is added.
 
 Image observations are stored as `codex_tool_image` records, separate from human messages. Recent images survive context compaction. In a multi-tool round, every tool result is recorded before images are sent to the provider, preserving Chat/Responses continuation ordering. Older executables cannot continue journals containing these new records; keep an updated runtime when moving or resuming these sessions.
 
@@ -22,7 +22,7 @@ Pages run in a child of the same executable under the existing OS sandbox with a
 
 There is no unsafe fallback, including with `--unsafe-execution`. Linux requires functioning bubblewrap/user namespaces; macOS requires Seatbelt. Windows builds include the renderer but the public preview/tool fails closed until an AppContainer backend exists. Windows must not be described as sandbox-supported.
 
-Host timeout/cancellation terminates the worker process tree before temporary cleanup. Limits include 64–1920px per dimension, a fixed viewport, up to 3s virtual waiting, 256 resource accesses, 8 MiB per file, 32 MiB aggregate file resources, QuickJS memory/interrupt limits, canvas bounds and a 25s host deadline. Linux additionally enforces data/address-space limits; macOS monitors peak resident memory at 10ms intervals and terminates above 768 MiB (a sampled watchdog, not an allocation-time ceiling). POSIX limits worker CPU/output size. macOS data-segment limits cannot simply be lowered below pre-reserved VM; the resident watchdog avoids that failure without changing sandbox grants. These are defensive bounds, not a claim that this experimental C++ engine has been comprehensively memory-safety audited.
+Host timeout/cancellation terminates the worker process tree before temporary cleanup. Limits include 64–1920px per dimension, a fixed viewport, up to 3s virtual waiting, 256 resource accesses, 8 MiB per file, 32 MiB aggregate file resources, 128 MiB of cached decoded images, QuickJS memory/interrupt limits, canvas bounds and a 25s host deadline. Linux additionally enforces data/address-space limits; macOS monitors peak resident memory at 10ms intervals and terminates above 768 MiB (a sampled watchdog, not an allocation-time ceiling). POSIX limits worker CPU/output size. macOS data-segment limits cannot simply be lowered below pre-reserved VM; the resident watchdog avoids that failure without changing sandbox grants. These are defensive bounds, not a claim that this experimental C++ engine has been comprehensively memory-safety audited.
 
 ## Confirmed layout fixes
 
@@ -31,6 +31,8 @@ The integrated fork corrects percentage `translate()`/`translateX()`/`translateY
 DOM replacement preserves existing sibling order and rejects ancestor cycles. Script geometry/computed-style reads refresh dirty layout. Hidden subtrees lose their cached geometry. Style/link media attributes share the screen @media matcher. Timer draining uses one virtual deadline, advances idle time between replayed clicks, honors self-cancellation and processes Promise jobs between timer callbacks. ASan and runtime regressions cover these supported APIs.
 
 Direct flex text now forms layout-only anonymous items (including mixed, column and wrapped text); whitespace-only runs do not create items, and the DOM remains unchanged across layouts. Visibility hides the current box rather than suppressing explicitly visible descendants, in both painting and hit testing. Font shorthand retains px/%/em/rem line-height units. These cases have pixel, repeated-layout, ASan and Chromium comparison regressions.
+
+Long tokens honor `overflow-wrap: anywhere`, `overflow-wrap: break-word` and the legacy `word-break: break-word`. The renderer preserves `pre` and `nowrap` behavior. Emergency breaks preserve UTF-8 code points. Full Unicode line breaking and grapheme clustering are outside this implementation.
 
 Font-size uses the CSS em square for rasterization, advances, kerning and vertical metrics. Glyph caches preserve fractional sizes (glyph sizes/bitmaps are limited to 4096px). Border widths retain specified values independently of none/solid style, shorthands reset omitted fields, transparent borders occupy space, and currentColor resolves after the cascade. Regressions compare text extents and border pixels with Chromium; glyph antialiasing and full font/shaping compatibility remain outside this guarantee.
 
@@ -82,7 +84,11 @@ Core source lives in `miniweb/src/`. QuickJS-ng, stb and NanoSVG retain their bu
 
 ## Persistent interaction sessions
 
-`preview_session` adds a real, process-local page session alongside the unchanged
+The Agent can read the built-in `miniweb-computer-use` skill for the observe, act
+and verify workflow. Previously recorded `preview_session` calls use the same
+session backend. The terminal interface remains `codex-cpp preview session`.
+
+`computer_use` gives the Agent a process-local MiniWeb page session alongside the unchanged
 `preview_screenshot`. Call `open` with a workspace HTML path, retain the returned
 opaque token, then use `click`, `type`, `key`, `wait`, `screenshot` and `close`.
 Opening loads the page once. Later screenshots keep the same DOM, QuickJS heap,
@@ -129,9 +135,25 @@ Read its token from `output`, then send, for example:
 ```json
 {"operation":"key","session":"TOKEN","value":"Tab"}
 {"operation":"type","session":"TOKEN","value":"Hello"}
+{"operation":"inspect","session":"TOKEN","value":"result"}
 {"operation":"screenshot","session":"TOKEN"}
 {"operation":"close","session":"TOKEN"}
 ```
+
+With an empty value, inspect lists up to 12 native controls whose centers are
+reachable in the viewport, plus up to four centered status/alert messages or
+output elements. Labels use aria-label, a wrapping label, button/link text or
+a placeholder. This is a bounded page observation, not an accessibility tree.
+If the result is truncated or the target is outside the viewport, scroll and
+inspect again.
+
+Inspect accepts an exact element ID of up to 128 UTF-8 bytes. It reports
+the current focus ID and document scroll offsets, plus the requested element's
+viewport rectangle, center hit-test, scroll offsets and bounded DOM text. A missing
+element returns null. Live input values are omitted. The result is page data,
+and renderer diagnostics appear in the optional diagnostics field. Use inspect before a click to
+find its coordinates, and after a submit to check the result before capturing
+a screenshot.
 
 All lines must belong to the same running process; separate CLI invocations cannot
 share tokens. CLI fields not used by an operation may be omitted. The strict Agent
@@ -173,7 +195,7 @@ not evidence that arbitrary pages behave like Chromium.
 
 ## Scrolling in persistent sessions
 
-Use `scroll` with viewport `x`, `y` and signed pixel `delta_x`, `delta_y` (each at most 10000). It targets the nearest auto/scroll container under that point, chaining to ancestors when no movement is possible. A cancelable `wheel` event precedes the default action. Example CLI request:
+Use `scroll` with viewport `x`, `y` and signed pixel `delta_x`, `delta_y` (each at most 10000). It targets the nearest auto/scroll container under that point, chaining to ancestors when no movement is possible. The `overscroll-behavior` shorthand and its axis-specific properties can block chaining at a scroll container. `contain` and `none` both stop chaining because MiniWeb has no overscroll animation. A cancelable `wheel` event precedes the default action. Example CLI request:
 
 ```json
 {"operation":"scroll","session":"TOKEN","x":100,"y":200,"delta_x":0,"delta_y":300}
@@ -250,3 +272,14 @@ and dynamic style changes. `getComputedStyle().listStyleType` reports this subse
 Inside positioning remains an explicitly reported approximation; custom images,
 other marker shapes, counters and general `display:list-item` layout remain
 unsupported. These fixes do not establish complete CSS or browser equivalence.
+
+### Offline WebUI settings acceptance
+
+The browser regression opens the real settings markup and scripts, switches to the Model and Context tab, and verifies close and focus restoration. Its temporary copy uses relative asset URLs and an in-memory fixture for the startup API. It neither connects to a Codex server nor writes preferences. Basic modal dialog visibility, focus and Escape are supported. MiniWeb does not implement the full HTML top layer or CSS backdrop.
+
+The settings integration suite also toggles the side-chat checkbox, checks that
+the app waits for the save response, and reopens a fresh MiniWeb session to read
+the saved value. The test driver sends the one allowed preference to a temporary
+Codex.cpp backend and returns its response through a local fixture file.
+MiniWeb stays offline throughout. Exact element inspection reports checked
+state for checkboxes and radio buttons without returning live text input values.

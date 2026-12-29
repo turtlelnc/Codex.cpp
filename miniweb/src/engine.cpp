@@ -145,10 +145,15 @@ bool Engine::render(bool full_page) {
 
 bool Engine::click(float x, float y) {
     if (!js_runtime_ || !doc_ || !doc_->html || !std::isfinite(x) || !std::isfinite(y) || x<0 || y<0 || x>=viewport_w_ || y>=viewport_h_) return false;
-    Node* target = hit_test(doc_->html, 0, 0, x, y);
+    Node* target = hit_page(x, y);
     if (!target) return interact("__mwDispatchBackground("+util::format_float(x,2)+","+util::format_float(y,2)+");");
+    const bool fallback_summary = target->is_element("details") &&
+        std::any_of(target->layout.box_children.begin(), target->layout.box_children.end(),
+            [&](const Node* child) {
+                return child->anonymous && child->is_element("summary") && child->viewport_rect().contains(x, y);
+            });
     std::string code = "__mwDispatchClick(" + std::to_string(target->id) + "," +
-                       util::format_float(x, 2) + "," + util::format_float(y, 2) + ");";
+                       util::format_float(x, 2) + "," + util::format_float(y, 2) + (fallback_summary ? ",true);" : ",false);");
     return interact(code);
 }
 
@@ -198,8 +203,113 @@ bool Engine::advance(int milliseconds) {
 
 bool Engine::scroll(float x,float y,float dx,float dy) {
     if(!doc_||!js_runtime_||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(dx)||!std::isfinite(dy)||x<0||y<0||x>=viewport_w_||y>=viewport_h_||std::abs(dx)>10000||std::abs(dy)>10000)return false;
-    ensure_layout();auto* target=hit_test(doc_->html,0,0,x,y);
+    ensure_layout();auto* target=hit_page(x,y);
     return interact("__mwScroll("+std::to_string(target?target->id:0)+","+util::format_float(dx,2)+","+util::format_float(dy,2)+");");
+}
+
+std::string Engine::inspect(const std::string& element_id) {
+    ensure_layout();
+    auto quote = [](const std::string& value) {
+        return "\"" + diag::detail::json_escape(value) + "\"";
+    };
+    auto bounded = [](std::string value, size_t limit) {
+        size_t end = 0;
+        while (end < value.size()) {
+            uint32_t cp = 0;
+            const size_t next = util::utf8_next(value, end, &cp);
+            if (next > limit) break;
+            end = next;
+        }
+        value.resize(end);
+        return value;
+    };
+    auto number = [](float value) { return util::format_float(value, 2); };
+    std::string out = "{\"scroll_x\":" + number(doc_->scroll_x) +
+        ",\"scroll_y\":" + number(doc_->scroll_y);
+    const auto active = doc_->focused_id;
+    const auto* focus = active > 0 && static_cast<size_t>(active) < doc_->id_map.size()
+        ? doc_->id_map[active] : nullptr;
+    out += ",\"focused_id\":" + quote(focus ? bounded(focus->attr("id"), 128) : "");
+    auto center = [&](const Node* node, const RectF& rect) {
+        const float x = rect.x + rect.w / 2, y = rect.y + rect.h / 2;
+        auto* hit = rect.w > 0 && rect.h > 0 && x >= 0 && y >= 0 && x < viewport_w_ && y < viewport_h_
+            ? hit_page(x, y) : nullptr;
+        while (hit && hit != node) hit = hit->parent;
+        return hit != nullptr;
+    };
+    auto rectangle = [&](const RectF& rect) {
+        return "[" + number(rect.x) + "," + number(rect.y) + "," + number(rect.w) + "," + number(rect.h) + "]";
+    };
+    auto checked = [](const Node& node, const std::string& type) -> std::string {
+        if (!node.is_element("input") || (type != "checkbox" && type != "radio")) return "";
+        const bool value = node.checked_dirty ? node.checked_value : node.has_attr("checked");
+        return value ? ",\"checked\":true" : ",\"checked\":false";
+    };
+    if (element_id.empty()) {
+        std::string controls, status;
+        size_t control_count = 0, status_count = 0, hit_tests = 0;
+        bool truncated = false;
+        for (const auto& item : doc_->arena) {
+            if (!item.is_element()) continue;
+            const std::string type = util::to_lower(item.attr("type"));
+            const auto role = item.attr("role");
+            const bool control = item.is_element("button") || item.is_element("textarea") ||
+                item.is_element("select") || (item.is_element("input") && type != "hidden") ||
+                (item.is_element("a") && item.has_attr("href"));
+            const bool result = item.is_element("output") || role == "status" || role == "alert";
+            if (!control && !result) continue;
+            const auto rect = item.client_rect();
+            if (rect.w <= 0 || rect.h <= 0 || rect.x + rect.w / 2 < 0 || rect.y + rect.h / 2 < 0 ||
+                rect.x + rect.w / 2 >= viewport_w_ || rect.y + rect.h / 2 >= viewport_h_) continue;
+            if (hit_tests++ == 64) {
+                truncated = true;
+                break;
+            }
+            if (!center(&item, rect)) continue;
+            if (control && control_count < 12) {
+                auto label = item.attr("aria-label");
+                if (label.empty()) {
+                    if (const auto* parent = item.closest("label")) label = parent->text_content();
+                    else if (item.is_element("button") || item.is_element("a")) label = item.text_content();
+                    else if (item.is_element("input") && (type == "submit" || type == "button" || type == "reset"))
+                        label = item.attr("value");
+                    else label = item.attr("placeholder");
+                }
+                if (control_count++) controls += ',';
+                controls += "{\"tag\":" + quote(item.tag) + ",\"type\":" + quote(bounded(type, 24)) +
+                    ",\"label\":" + quote(bounded(util::trim(label), 64)) +
+                    ",\"id\":" + quote(bounded(item.attr("id"), 64)) +
+                    ",\"focused\":" + (&item == focus ? "true" : "false") +
+                    ",\"disabled\":" + (item.form_disabled() || item.attr("aria-disabled") == "true" ? "true" : "false");
+                controls += checked(item, type);
+                controls += ",\"rect\":" + rectangle(rect) + "}";
+            } else if (control) truncated = true;
+            if (result && !control && status_count < 4) {
+                if (status_count++) status += ',';
+                status += quote(bounded(util::trim(item.text_content()), 128));
+            } else if (result && !control) truncated = true;
+        }
+        return out + ",\"controls\":[" + controls + "],\"status\":[" + status +
+            "],\"truncated\":" + (truncated ? "true}" : "false}");
+    }
+    const auto* node = doc_->get_element_by_id(element_id);
+    if (!node) return out + ",\"element\":null}";
+    const auto rect = node->client_rect();
+    // Return only bounded DOM text. Live input values are deliberately omitted.
+    std::string label = node->is_element("input") || node->is_element("textarea") ? "" : node->text_content();
+    return out + ",\"element\":{\"tag\":" + quote(node->tag) +
+        ",\"text\":" + quote(bounded(std::move(label), 512)) + ",\"center_hit\":" + (center(node, rect) ? "true" : "false") +
+        ",\"scroll_x\":" + number(node->scroll_x) + ",\"scroll_y\":" + number(node->scroll_y) +
+        ",\"rect\":" + rectangle(rect) + checked(*node, util::to_lower(node->attr("type"))) + "}}";
+}
+
+Node* Engine::hit_page(float x, float y) {
+    for (auto it = doc_->modal_dialogs.rbegin(); it != doc_->modal_dialogs.rend(); ++it) {
+        auto* dialog = *it;
+        if (dialog->layout.has_box && dialog->has_attr("open"))
+            return hit_test(dialog, 0, 0, x, y);
+    }
+    return hit_test(doc_->html, 0, 0, x, y);
 }
 
 Node* Engine::hit_test(Node* n, float ox, float oy, float px, float py) {
@@ -208,14 +318,17 @@ Node* Engine::hit_test(Node* n, float ox, float oy, float px, float py) {
     RectF box=n->viewport_rect();
     // A clipped descendant cannot paint or receive clicks over the border.
     // The border itself still belongs to this element.
-    if(n->style.overflow!=Overflow::Visible&&!overflow_clip(n,box).contains(px,py))
-        return n->style.visibility==Visibility::Visible&&box.contains(px,py)?n:nullptr;
+    const bool clipped = n->style.overflow != Overflow::Visible && !overflow_clip(n, box).contains(px, py);
+    if (clipped && !n->modal_dialog)
+        return n->style.visibility == Visibility::Visible && box.contains(px, py) ? n : nullptr;
     float cx = box.x + L.content_x - n->scroll_x;
     float cy = box.y + L.content_y - n->scroll_y;
     const auto ordered=paint_order(n);
     for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) {
-        if (Node* hit = hit_test(*it, cx, cy, px, py)) return hit;
+        if (!(*it)->modal_dialog && (!clipped || escapes_modal_clip(n, *it)))
+            if (Node* hit = hit_test(*it, cx, cy, px, py)) return hit;
     }
+    if (clipped) return n->style.visibility == Visibility::Visible && box.contains(px, py) ? n : nullptr;
     for (auto& line : L.lines) {
         for (auto& item : line.items) {
             if (item.w <= 0 || item.h <= 0 || !item.style || item.style->visibility != Visibility::Visible) continue;
@@ -223,7 +336,7 @@ Node* Engine::hit_test(Node* n, float ox, float oy, float px, float py) {
             if (!r.contains(px, py)) continue;
             Node* target = item.node;
             if (target && (target->is_text() || target->is_comment())) target = target->parent;
-            if (target && target->is_element()) return target;
+            if (target && target->is_element()) return target->anonymous ? target->parent : target;
             if (item.link) return item.link;
         }
     }

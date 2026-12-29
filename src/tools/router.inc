@@ -14,6 +14,9 @@ public:
     by_name_[p->name()] = p.get();
     owned_.push_back(std::move(p));
   }
+  void add_alias(const std::string &alias, const std::string &name) {
+    by_name_.emplace(alias, by_name_.at(name));
+  }
   ToolRuntime *find(const std::string &name) const {
     auto it = by_name_.find(name);
     return it == by_name_.end() ? nullptr : it->second;
@@ -57,9 +60,6 @@ public:
     ToolRuntime *tool = find(call.name);
     if (!tool)
       return {2, "ERROR: unknown tool: " + call.name};
-    if (tool->is_shell() && policy.sandbox == SandboxMode::WorkspaceWrite)
-      if (auto risk = external_hardlink_risk(root))
-        return {126, "DENIED: " + *risk};
     if (tool->is_shell() && policy.sandbox != SandboxMode::DangerFullAccess &&
         !restricted_shell_command(root, "true", policy.sandbox))
       return {126, "DENIED: OS shell sandbox unavailable; restricted shell cannot run here"};

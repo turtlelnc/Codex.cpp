@@ -35,7 +35,8 @@ static std::vector<std::pair<std::string, fs::path>> available_skills(const fs::
 static std::string skills_manifest(const fs::path &root) {
   std::ostringstream out;
   out << "plugin-creator: Create, build and verify Plugin C/C++ or WebUI plugins; read this skill when asked "
-         "to make a plugin.\n";
+         "to make a plugin.\n"
+      << "miniweb-computer-use: Interact with, observe, and verify local HTML using the computer_use tool.\n";
   for (const auto &[name, path] : available_skills(root)) {
     std::string body = slurp(path, 4096), description;
     std::istringstream in(body);
@@ -61,6 +62,8 @@ public:
     auto wanted = json_string_field(args, "name");
     if (!wanted)
       return {2, "ERROR: missing name"};
+    if (*wanted == "miniweb-computer-use")
+      return {0, std::string(codex_resource("miniweb-computer-use/SKILL.md"))};
     if (*wanted == "plugin-creator")
       return {0, std::string(codex_resource("plugin-creator/SKILL.md"))};
     for (const auto &[name, path] : available_skills(root))
@@ -211,9 +214,6 @@ public:
     auto c = json_string_field(args, "command");
     if (!c)
       return {2, "ERROR: missing command"};
-    if (mode == SandboxMode::WorkspaceWrite)
-      if (auto risk = external_hardlink_risk(root))
-        return {126, "DENIED: " + *risk};
     auto command = restricted_shell_command(root, *c, mode);
     if (!command)
       return {126, "DENIED: OS shell sandbox unavailable; choose danger-full-access explicitly only if you "
@@ -231,7 +231,10 @@ public:
   std::string name() const override { return "apply_patch"; }
   bool mutates() const override { return true; }
   std::string spec_json() const override {
-    return one_arg_tool_spec("apply_patch", "Apply a unified git patch to files inside the workspace.",
+    return one_arg_tool_spec("apply_patch",
+                             "Apply a raw Git unified diff to workspace files. Start each file with diff "
+                             "--git a/path b/path and use numbered @@ -old,count +new,count @@ hunks with "
+                             "exact context. Omit Markdown fences and Begin Patch wrappers.",
                              "patch");
   }
   ToolResult execute(const std::string &args, const fs::path &root, SandboxMode mode,

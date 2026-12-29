@@ -30,6 +30,7 @@ public:
     bool type(const std::string& text);
     bool key(const std::string& key);
     bool advance(int milliseconds);
+    std::string inspect(const std::string& element_id);
     bool scroll(float x, float y, float dx, float dy);
     void set_wait_ms(int ms) { wait_ms_ = ms; }
     const std::string& url() const { return url_; }
@@ -66,5 +67,6 @@ private:
     void ensure_layout();
     uint64_t layout_revision_ = 0;
     void collect_links(Node* n, float ox, float oy, const RectF* clip = nullptr);
+    Node* hit_page(float x, float y);
     Node* hit_test(Node* n, float ox, float oy, float px, float py);
 };

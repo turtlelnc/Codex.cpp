@@ -205,7 +205,7 @@ struct Service {
           if (!codec) {
             response(fd, 426,
                      obj({{"error", str("Incompatible team protocol; reconnect with a supported client or "
-                                        "explicitly install a trusted compatibility adapter")},
+                                        "explicitly configure a compatibility adapter")},
                           {"protocol", team_protocol_description(mode())}}));
             return;
           }

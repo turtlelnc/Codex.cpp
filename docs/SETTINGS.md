@@ -13,6 +13,14 @@ the loaded plugin service graph, data location, WebUI launch and update actions.
 Existing `/model`, `/provider`, `/team`, `/web`, `/update` and `/plugins` commands
 remain available. Native code is not loaded or enabled from the service inspector.
 
+In the TUI, enter **`/provider`** to open **Providers and account** directly.
+The menu marks the current provider and lists saved providers. Choose
+**Add provider** to enter the endpoint, model IDs and optional API key in the
+masked field. After saving, choose **Use provider now** to switch while keeping
+the conversation, or **Keep current provider** to save it for later. Plain
+terminal mode points to the TUI or WebUI form. Explicit commands such as
+`/provider deepseek` remain available.
+
 ## Scope and synchronization
 
 Local TUI and WebUI use the same `CODEX_CPP_HOME`, canonical workspace identity,

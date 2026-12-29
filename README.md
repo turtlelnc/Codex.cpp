@@ -318,6 +318,8 @@ TUI 中 `/web` 启动本机 WebUI 并打开浏览器，`/web start` 只显示地
 ./codex-cpp web --context-window 131072 --output-reserve 8192
 ```
 
+每轮 Agent 默认最多运行 64 步，可用 `--max-steps 1` 到 `--max-steps 512` 设置，或通过 `--max-steps unlimited` 取消总步数上限。例如 `./codex-cpp --max-steps unlimited "实现并验证这个功能"`。本地 WebUI 可用 `./codex-cpp web --max-steps unlimited` 设置启动默认值，也可在「设置 → 模型与上下文 → 每轮 Agent 步数」按账号和工作区覆盖该值。留空恢复启动默认值。停止操作、单次超时、权限审批和提供商额度照常生效。
+
 请按当前模型的实际窗口配置 `--context-window`，或设置 `CODEX_CPP_CONTEXT_WINDOW`。未配置时保守使用 32768；输出预留默认 `min(4096, window/8)`，可用 `--output-reserve` 或 `CODEX_CPP_OUTPUT_RESERVE` 修改。切换到窗口更小的模型时，也应调整部署预算。本版不根据模型名称猜测窗口，也不额外请求模型目录来推断它。
 
 每次请求前按实际输入、系统提示词和工具定义估算 token，扣除输出预留及窗口的 10% 安全余量，再决定是否压缩。ASCII 约按每 3 字节一个 token、非 ASCII 每字节一个 token 保守估算，每张内联图片暂计 4096；**这不是精确 tokenizer，也不能保证匹配所有模型的图片计费**。输出预留用于输入预算，不强制更改现有提供商的输出上限参数，以保留不同 API 的兼容性。
@@ -359,3 +361,62 @@ WebUI 的「设置」与 TUI 的 `/settings` 共用本地偏好、提供商和�
 ### 实验性内嵌页面预览
 
 `codex-cpp preview shot index.html -o preview.png --width 1280 --height 800` 使用同一可执行文件内的 MiniWeb 生成截图，不依赖 Chromium、Python 或 Node.js。Agent 可用 `preview_screenshot` 获取图片并回传支持视觉的模型。它只读取工作区本地资源，禁止网络，需要可用的 OS 沙箱；Windows 当前明确拒绝执行。CSS/DOM 仅支持部分能力，不能作为真实浏览器兼容性验收。预览会附带能力报告，指出本次渲染中忽略或仅近似实现的 CSS 属性、结构性布局构造和缺失的 JS API；`--report FILE` 可导出完整 JSON。完整边界、命令和已知缺口见 [MiniWeb 文档](docs/MINIWEB.md)。
+
+### 只读隔离插件试点
+
+用 `--isolated-plugin /absolute/path/to/module.so` 为本地 CLI Agent
+启用 `isolated_plugin_read`。Linux 使用共享库，macOS 可使用 dylib。
+[插件 ABI](plugin/isolated.h) 提供 `codex_plugin_read_v2`。插件通过
+`read_selected` 向 Core 申请本次工具调用选定的一个文件。v1 库由
+隔离子进程的适配器提出相同请求。
+
+启用插件后读取权限默认为空。TUI 在 `on-request` 策略下展示由
+Core 生成的授权提示，默认拒绝。用户可以授权一次，或将指定文件或
+其所在目录授权给当前会话或持久保存。授权绑定模块 SHA-256 和
+工作区。模块字节变更后需要重新授权。无人值守调用只使用已有授权。
+
+在交互终端使用 `/plugin-permissions list` 查看授权，
+`/plugin-permissions revoke GRANT_ID` 撤销，或
+`/plugin-permissions audit` 查看最近 256 条申请、决定、读取和撤销记录。
+审计记录路径和模块摘要，不保存文件内容。撤销阻止后续读取，已交付的
+字节无法收回。权限状态保存在工作区之外的 Codex.cpp 配置目录。
+
+可以用 CLI 验证持久授权，无需模型连接。
+
+```sh
+codex-cpp plugin isolated-run /absolute/module.so /absolute/workspace relative-file.txt
+```
+
+Core 检查并打开选定文件，拒绝目录穿越、链接和受保护路径。输入与
+输出各限 64 KiB。子进程使用私有临时目录、只读模块副本和系统运行时文件，
+不挂载工作区。网络保持由 OS 沙箱隔离。Windows 或禁用 OS 沙箱时拒绝执行。
+当前协议只支持对选定文件的一次读取请求，终端、网络、常驻状态及签名
+发布者身份还不属于试点。现有进程内原生插件使用单独的信任模式。
+
+本地 CLI Agent 也接受 `--plugin /absolute/isolated.json` 和
+`--plugin-reviewed /absolute/isolated.json SHA256`。清单沿用 API 1 的
+`id` 和平台 `libraries` 字段，并用 `isolated_read` 声明一个工具名。
+`plugin check` 输出审核摘要，Core 校验后使用同一次读取捕获的库字节。
+清单模式的授权绑定包审核摘要，两种清单参数共享同一套权限。
+
+本地 WebUI 也可使用隔离清单。启动时会检查 OS 沙箱，后续 Agent 进程
+每次启动都会验证相同的包指纹。WebUI 审批只授权一次文件读取，已有的
+Core 文件授权仍适用。
+
+```sh
+codex-cpp --plugin-reviewed /absolute/isolated.json SHA256 web --root /absolute/workspace
+```
+
+该入口适用于本地 WebUI，团队服务器、侧聊和后台建议不加载这个插件。
+
+
+构建 `plugin-demo` 后，可用其输出目录中的 `isolated.json` 测试
+迁移后的 `plugin_status`。隔离清单指向独立的 `plugin-demo-isolated` 库，
+获准后统计选定文件的字节数。可用 CLI 的 `/plugin-permissions revoke GRANT_ID`
+撤销持久授权，随后 WebUI 会在下次读取时再次请求许可。
+旧版服务覆盖、WebUI 脚本、插件附带 MCP 和前端仍沿用原有信任模式，
+不可与隔离清单混用。只对完全信任的插件使用旧版入口。
+
+### 彩蛋
+
+你要是真的很闲且看到这里了，还有个好玩的东西：[超级单文件版本的·真Codex.cpp](https://github.com/turtlelnc/Codex.cpp/tree/codex/standalone-fix)

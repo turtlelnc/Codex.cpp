@@ -40,6 +40,33 @@ namespace {
 // ---------- bounded JSON reader ----------
 // Parse complete values before selecting keys: API envelopes may contain repeated
 // names in unrelated nested objects and providers may return multiple calls.
+static bool json_number_valid(const std::string &token) {
+  size_t pos = 0;
+  auto take = [&](char c) {
+    if (pos == token.size() || token[pos] != c)
+      return false;
+    ++pos;
+    return true;
+  };
+  auto digits = [&] {
+    const auto start = pos;
+    while (pos < token.size() && token[pos] >= '0' && token[pos] <= '9')
+      ++pos;
+    return pos != start;
+  };
+  take('-');
+  if (!take('0') && !digits())
+    return false;
+  if (take('.') && !digits())
+    return false;
+  if (take('e') || take('E')) {
+    if (!take('+'))
+      take('-');
+    if (!digits())
+      return false;
+  }
+  return pos == token.size();
+}
 struct JsonReader {
   const std::string &s;
   size_t i = 0;
@@ -195,12 +222,11 @@ struct JsonReader {
     } else {
       size_t start = i;
       while (i < s.size() && s[i] != ',' && s[i] != ']' && s[i] != '}' && s[i] != ' ' && s[i] != '\n' &&
-             s[i] != '\r')
+             s[i] != '\r' && s[i] != '\t')
         ++i;
       v.value = s.substr(start, i - start);
       v.kind = v.value == "null" ? Json::Null : Json::Other;
-      ok = v.value == "null" || v.value == "true" || v.value == "false" ||
-           (!v.value.empty() && (v.value[0] == '-' || (v.value[0] >= '0' && v.value[0] <= '9')));
+      ok = v.value == "null" || v.value == "true" || v.value == "false" || json_number_valid(v.value);
     }
     --depth;
     return ok;
@@ -215,7 +241,6 @@ struct JsonReader {
     return v;
   }
 };
-
 } // namespace
 std::optional<Json> parse_json(const std::string &s, DuplicateKeys duplicates) {
   JsonReader reader{s};
