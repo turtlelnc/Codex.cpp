@@ -161,7 +161,7 @@ int CliSession::interact() {
       break;
     if (action == Action::Handled)
       continue;
-    if (!token.empty()) {
+    if (!token.empty() && !(token=="/workflow" && !args.empty())) {
       const SlashCommandDef *command = find_slash_command(token);
       const std::string message =
           command

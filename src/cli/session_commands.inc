@@ -8,6 +8,19 @@ static bool write_session_name(const Session &s, const std::string &name, std::s
        << "\",\"cwd\":\"" << json_escape(s.root.string()) << "\",\"name\":\"" << json_escape(name) << "\"}\n";
   return true;
 }
+static std::vector<fs::path> session_artifacts(const Session &s) {
+  std::vector<fs::path> paths{s.events_path, s.transcript_path, s.items_path, s.meta_path,
+                              s.dir / (s.id + ".official-id")};
+  const auto prefix = s.id + ".flow-";
+  for (const auto &entry : fs::directory_iterator(s.dir)) {
+    const auto name = entry.path().filename().u8string();
+    if (name.rfind(prefix, 0) == 0 && name.size() == prefix.size() + 21 &&
+        name.substr(name.size()-5) == ".json" &&
+        name.substr(prefix.size(),16).find_first_not_of("0123456789abcdef")==std::string::npos)
+      paths.push_back(entry.path());
+  }
+  return paths;
+}
 static bool archive_session_files(const Session &s, std::string &err) {
   const fs::path archive = project_state_root(s.root) / "archived_sessions";
   std::error_code ec;
@@ -16,8 +29,7 @@ static bool archive_session_files(const Session &s, std::string &err) {
     err = "cannot create archive directory: " + ec.message();
     return false;
   }
-  const fs::path official = s.dir / (s.id + ".official-id");
-  for (const fs::path &src : {s.events_path, s.transcript_path, s.items_path, s.meta_path, official}) {
+  for (const fs::path &src : session_artifacts(s)) {
     if (!fs::exists(src, ec))
       continue;
     fs::rename(src, archive / src.filename(), ec);
@@ -30,8 +42,7 @@ static bool archive_session_files(const Session &s, std::string &err) {
 }
 static bool delete_session_files(const Session &s, std::string &err) {
   std::error_code ec;
-  const fs::path official = s.dir / (s.id + ".official-id");
-  for (const fs::path &src : {s.events_path, s.transcript_path, s.items_path, s.meta_path, official}) {
+  for (const fs::path &src : session_artifacts(s)) {
     if (fs::exists(src, ec) && !fs::remove(src, ec)) {
       err = "cannot delete " + src.filename().string();
       return false;

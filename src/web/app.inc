@@ -640,7 +640,7 @@ struct App {
     return (design ? (proposal ? "design-plan:" : "design:") : "") + digest(prompt);
   }
   void start(const std::string &prompt, const std::string &rid, bool login = false, bool design = false,
-             bool proposal = false, const std::string &step_override = "", const J& preferences = J{}) {
+             bool proposal = false, const std::string &step_override = "", const J& preferences = J{}, const std::string &actor = "") {
     require(!busy, "A task is already running");
     if (!login) {
       require(!trim(prompt).empty() && prompt.size() <= 64000 && prompt.find('\0') == std::string::npos,
@@ -670,6 +670,7 @@ struct App {
     if (design)
       args.push_back("--design");
     auto environment = secrets;
+    environment["CODEX_CPP_FLOW_SCOPE"] = digest(actor);
     environment["CODEX_CPP_AGENT_GROUP"] = flag(preferences,"subagents") && !side_mode && !suggestion_mode
         ? json_dump(field(preferences,"agent_group",default_agents())) : "off";
     environment["CODEX_CPP_PROVIDER_HOME"] = home.u8string();
@@ -1055,7 +1056,7 @@ struct App {
       require(options.provider != "custom" || !display_model.empty(), "Select a model before sending");
       const auto preferences = ui_preferences(actor);
       options.carry_reasoning = flag(preferences, "carry_reasoning");
-      start(prompt, rid, false, design, proposal, text(preferences, "max_steps"),preferences);
+      start(prompt, rid, false, design, proposal, text(preferences, "max_steps"),preferences,actor);
       return obj({{"submitted", boolean(true)}});
     }
     if (op == "login") {

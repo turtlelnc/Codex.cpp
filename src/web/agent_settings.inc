@@ -6,13 +6,14 @@ static J default_agents() {
   ]})");
 }
 
+#include "workflow_schema.inc"
 static void validate_agents(const J &group) {
   require(group.kind == J::Object && json_dump(group).size() <= 16000, "Invalid group or more than 16 KB");
   auto check_fields = [](const J &record, const std::set<std::string> &allowed) {
     require(record.kind == J::Object, "Expected an object");
     for (auto &[key, value] : record.fields) {
       require(allowed.count(key), "Unexpected group field: " + key);
-      if (key == "agents")
+      if (key == "agents" || key == "workflows")
         continue;
       if (key == "tools" || key == "children") {
         require(value.kind == J::Array, "Expected a list for " + key);
@@ -25,7 +26,7 @@ static void validate_agents(const J &group) {
         require(value.kind == J::String && value.value.find('\0') == std::string::npos, "Invalid " + key);
     }
   };
-  check_fields(group, {"root", "prompt", "tools", "agents", "schedule", "input_budget"});
+  check_fields(group, {"root", "prompt", "tools", "agents", "schedule", "input_budget", "workflows"});
   const auto schedule = text(group, "schedule", "auto"), budget = text(group, "input_budget", "1000000");
   require(schedule == "auto" || schedule == "serial" || schedule == "parallel", "Invalid scheduling mode");
   require(!budget.empty() && budget.size() <= 8 &&
@@ -62,4 +63,9 @@ static void validate_agents(const J &group) {
   };
   for (auto &entry : by_id)
     visit(entry.first);
+  if (auto flows = group.get("workflows")) {
+    require(flows->kind == J::Object && flows->fields.size() <= 16, "Expected up to 16 named workflows");
+    for (auto &item : flows->fields)
+      (void)compile_flow(group, item.first);
+  }
 }

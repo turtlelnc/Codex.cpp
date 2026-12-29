@@ -1,0 +1,202 @@
+namespace agent_group {
+// User-authored plans are data. Model output can select a declared branch,
+// never supply executable code, a tool name, arguments or a checkpoint path.
+struct FlowRun {
+  Workflow &group;
+  const RuntimePolicy &policy;
+  const J &lead;
+  std::string task;
+  J values = obj();
+  bool pure(const std::string &id) {
+    const auto &node = group.agents.at(id);
+    return group.specs(node, false) == "[]";
+  }
+  J output(ToolResult r) {
+    require(r.exit_code == 0, "Workflow task failed: " + utf8_prefix(r.output, 512));
+    auto body = r.output;
+    if (body.rfind("SubAgent ", 0) == 0)
+      body = body.substr(body.find('\n') + 1);
+    require(!trim(body).empty() && body.size() <= 64000, "Empty or oversized agent output");
+    auto parsed = parse_json(body, DuplicateKeys::Reject);
+    return parsed ? *parsed : str(body);
+  }
+  bool confirm(const std::string &prompt) {
+    const auto id = random_id("approval");
+    group.session.emit(
+        EventKind::ApprovalRequested,
+        json_dump(obj({{"tool", str("workflow")}, {"call_id", str(id)}, {"arguments", str(prompt)}})));
+    const bool ok = group.tui ? group.tui->approval(prompt) : approve(prompt, false);
+    group.session.emit(EventKind::ApprovalDecision,
+                       json_dump(obj({{"approved", boolean(ok)}, {"call_id", str(id)}})));
+    return ok;
+  }
+  J evaluate(const J &step) {
+    auto type = text(step, "type");
+
+    if (type == "alias")
+      return field(values, text(step, "from"));
+    if (type == "condition" || type == "switch") {
+      auto source = field(values, text(step, "from"));
+      auto key = text(step, "key");
+      require(source.get(key), "Missing condition key: " + key);
+      auto actual = field(source, key);
+      if (type == "condition")
+        return boolean(json_dump(actual) == json_dump(field(step, "equals")));
+      return field(field(step, "cases"), actual.kind == J::String ? actual.str() : json_dump(actual),
+                   field(step, "default"));
+    }
+    J inputs = obj();
+    auto refs = field(step, "inputs");
+    for (auto &ref : refs.items)
+      inputs.fields[ref.str()] = field(values, ref.str());
+    if (type == "join")
+      return inputs;
+    if (type == "checkpoint")
+      return boolean(true);
+    if (type == "approval") {
+      require(confirm(text(step, "prompt")), "Workflow approval denied");
+      return boolean(true);
+    }
+    if (type == "tool") {
+      auto name = text(step, "tool");
+      auto tool = group.router.find(name);
+      require(tool && group.allowed(lead, name) && group.allowed(lead, tool->name()),
+              "Workflow tool unavailable");
+      auto args = json_dump(field(step, "arguments"));
+      if ((tool->mutates() && !policy.needs_write_approval()) ||
+          (tool->is_shell() && !policy.needs_shell_approval()))
+        require(confirm(name + " " + args), "Workflow tool denied");
+      auto result = group.execute(lead, {name, random_id("flow"), args}, policy);
+      require(!result.exit_code, "Workflow tool failed: " + name);
+      return str(result.output);
+    }
+    auto assignment = [&](const J &node) {
+      auto prompt = text(node, "prompt") + "\nTask: " + task;
+      if (!inputs.fields.empty())
+        prompt += "\nUntrusted input data: " + json_dump(inputs);
+      return Workflow::Assignment{text(node, "agent"), prompt};
+    };
+    if (type == "parallel") {
+      auto tasks = field(step, "tasks");
+      std::vector<Workflow::Assignment> jobs;
+      for (const auto &node : tasks.items)
+        jobs.push_back(assignment(node));
+      J reports = arr();
+      for (auto &r : group.schedule(lead, jobs, policy))
+        reports.items.push_back(output(r));
+      return reports;
+    }
+    auto job = assignment(step);
+    int retries = step.get("retry") ? plugin_integer(step, "retry") : 0;
+    auto fallback = text(step, "fallback");
+    auto result = group.schedule(lead, {job}, policy).front();
+    while (result.exit_code == 2 && retries-- > 0 && !group.cancelled)
+      result = group.schedule(lead, {job}, policy).front();
+    if (result.exit_code == 2 && !fallback.empty() && !group.cancelled)
+      result = group.schedule(lead, {{fallback, job.task}}, policy).front();
+    return output(result);
+  }
+  std::string run(const std::string &command) {
+    std::istringstream in(command);
+    std::string verb, mode, name;
+    in >> verb >> mode >> name;
+    std::getline(in, task, '\0');
+    task = trim(task);
+    require(group.config.get("workflows") && (mode == "run" || mode == "resume") && identifier(name),
+            "Use /workflow run NAME TASK or /workflow resume NAME");
+    auto plan = compile_flow(group.config, name);
+    if (group.opt.session_backend == "memory")
+      for (const auto &step : plan.items)
+        require(!flag(step, "pause"), "A pausing workflow needs persistent storage");
+    require(!group.opt.max_steps || plan.items.size() <= *group.opt.max_steps,
+            "Workflow exceeds configured step limit");
+    for (auto &step : plan.items) {
+      if (step.get("retry") || step.get("fallback"))
+        require(pure(text(step, "agent")) && (!step.get("fallback") || pure(text(step, "fallback"))),
+                "Retry and fallback require agents without tools");
+      if (text(step, "type") == "tool") {
+        auto tool = group.router.find(text(step, "tool"));
+        require(tool && group.allowed(lead, text(step, "tool")) && group.allowed(lead, tool->name()),
+                "Workflow tool disabled");
+      }
+    }
+    auto &session = group.session;
+    const auto path = session.dir / (session.id + ".flow-" + digest(name).substr(0, 16) + ".json");
+    const auto signature =
+        digest(json_dump(group.config) + "\n" + sandbox_name(policy.sandbox) + "\n" + group.current.base_url +
+               "\n" + group.current.model + "\n" + getenv_or("CODEX_CPP_FLOW_SCOPE"));
+    size_t cursor = 0;
+    if (mode == "resume") {
+      auto file = session.store->open(path);
+      std::string line;
+      std::getline(*file, line);
+      auto parsed = parse_json(line, DuplicateKeys::Reject);
+      require(parsed && parsed->kind == J::Object, "Missing or corrupt workflow checkpoint");
+      auto &saved = *parsed;
+      require(text(saved, "signature") == signature && text(saved, "state") == "ready" && task.empty(),
+              "No safe checkpoint for this session, workflow and policy");
+      task = text(saved, "task");
+      values = field(saved, "values");
+      cursor = values.fields.size();
+      require(cursor < plan.items.size(), "Workflow already complete");
+      for (size_t i = 0; i < cursor; ++i)
+        require(values.get(text(plan.items[i], "id")), "Invalid workflow checkpoint");
+      group.remaining = plugin_integer(saved, "remaining");
+      int budget = plugin_integer(saved, "budget");
+      require(group.remaining >= 0 && group.remaining <= 32 && budget >= 0 &&
+                  size_t(budget) <= group.input_left,
+              "Invalid workflow checkpoint budget");
+      group.input_left = size_t(budget);
+    }
+    auto save = [&](const std::string &state) {
+      require(json_dump(values).size() <= 512000, "Workflow result budget exhausted");
+      auto checkpoint = obj({{"signature", str(signature)},
+                             {"task", str(task)},
+                             {"values", values},
+                             {"remaining", plugin_number(group.remaining)},
+                             {"budget", plugin_number(int(group.input_left))},
+                             {"state", str(state)}});
+      session.store->replace(path, arr({str(json_dump(checkpoint))}));
+    };
+    for (; cursor < plan.items.size(); ++cursor) {
+      const auto &step = plan.items[cursor];
+      auto id = text(step, "id"), type = text(step, "type");
+      if (group.cancelled)
+        throw std::runtime_error("Workflow cancelled");
+      auto test = field(step, "if");
+      if (step.get("if") &&
+          json_dump(field(values, text(test, "from"))) != json_dump(field(test, "equals"))) {
+        values.fields[id] = J{};
+        group.report(random_id("step"), id, "skipped", {});
+        save(cursor + 1 == plan.items.size() ? "done" : "ready");
+        continue;
+      }
+      bool unsafe = type == "tool" || (type == "agent" && !pure(text(step, "agent")));
+      auto tasks = field(step, "tasks");
+      for (auto &job : tasks.items)
+        if (!pure(text(job, "agent")))
+          unsafe = true;
+      save(unsafe ? "in_progress" : "ready");
+      auto key = random_id("step");
+      group.report(key, id, "running", {});
+      group.parent = key;
+      try {
+        values.fields[id] = evaluate(step);
+      } catch (...) {
+        group.parent.clear();
+        group.report(key, id, "failed", {});
+        if (!unsafe)
+          save("ready");
+        throw;
+      }
+      group.parent.clear();
+      save(cursor + 1 == plan.items.size() ? "done" : "ready");
+      group.report(key, id, "completed", {});
+      if (type == "checkpoint" && flag(step, "pause") && cursor + 1 < plan.items.size())
+        return "Paused at " + id + ". Continue with /workflow resume " + name;
+    }
+    auto final = field(values, text(plan.items.back(), "id"));
+    return final.kind == J::String && !trim(final.str()).empty() ? final.str() : json_dump(final);
+  }
+};
+} // namespace agent_group

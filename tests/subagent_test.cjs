@@ -6,7 +6,7 @@ const http = require('node:http');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-group-'));
 fs.writeFileSync(path.join(root,'AGENTS.md'),'WORKSPACE_FIXTURE_RULE');
 const calls = [];
-let active=0,peak=0;
+let active=0,peak=0,retries=0;
 const delegate = (id, agent) => ({
   type: 'function_call', name: 'subagent', call_id: id,
   arguments: JSON.stringify({agent, task:'task for '+agent})
@@ -17,6 +17,9 @@ const provider = http.createServer(async (req,res) => {
   const body=JSON.parse(data);
   calls.push({body,url:req.url,key:req.headers.authorization});
   res.setHeader('Content-Type','application/json');
+  if(body.model==='left' && body.input[0].content.includes('retry-test') && retries++===0){
+    res.writeHead(400); res.end('{}'); return;
+  }
   if (body.model==='left'||body.model==='right') {
     peak=Math.max(peak,++active);
     await new Promise(r=>setTimeout(r,body.model==='left'?160:90));
@@ -32,7 +35,7 @@ const provider = http.createServer(async (req,res) => {
   } else {
     const output=body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent')
       ? [delegate('call-'+calls.length,'reviewer')]
-      : [{type:'message',role:'assistant',content:[{type:'output_text',text:'done '+body.model}]}];
+      : [{type:'message',role:'assistant',content:[{type:'output_text',text:body.model==='left'?'{"approved":true}':'done '+body.model}]}];
     if(body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent_batch')){
       output[0]={type:'function_call',name:'subagent_batch',call_id:'fan',arguments:JSON.stringify({
         tasks:['left','right'].map(agent=>({agent,task:'inspect'}))
@@ -89,7 +92,7 @@ async function wait(fn) {
   group.agents[2].children=[];
   await rpc('preferences_save',{agent_group:group});
   async function send(text){
-    await rpc('send',{text,request_id:text});
+    await rpc('send',{text,request_id:text.replace(/[^a-z]/g,'-')});
     await wait(async()=>{
       const snap=await rpc('snapshot');
       if(snap.busy)return false;
@@ -130,6 +133,26 @@ async function wait(fn) {
   assert.deepEqual(outputs.map(o=>o.agent),['left','right']);
   const events=(await rpc('snapshot')).events.filter(e=>e.type==='task.state'&&e.payload.status==='completed');
   assert(events.some(e=>e.payload.agent==='left'&&e.payload.requests===1));
+  const flow=[
+    {id:'check',type:'agent',agent:'left',prompt:'retry-test',retry:1},
+    {id:'ok',type:'condition',from:'check',key:'approved',equals:true},
+    {id:'skip',type:'agent',agent:'left',if:{from:'ok',equals:false}},
+    {id:'pause',type:'checkpoint',pause:true},
+    {id:'report',type:'agent',agent:'right',inputs:['check'],if:{from:'ok',equals:true}},
+    {id:'final',type:'join',inputs:['check','report']}
+  ];
+  fan.workflows={audit:[{id:'cycle',type:'subworkflow',name:'audit'}]};
+  await rpc('preferences_save',{agent_group:fan},400);
+  fan.workflows.audit=flow;
+  await rpc('preferences_save',{agent_group:fan});
+  const begin=calls.length;
+  await send('/workflow run audit sample');
+  assert.equal(retries,2);
+  assert.equal(calls.length,begin+2);
+  await send('/workflow resume audit');
+  assert.equal(calls.length,begin+3);
+  assert.equal(calls.at(-1).body.model,'right');
+  assert.match(calls.at(-1).body.input[0].content,/approved/);
   await rpc('preferences_save',{agent_group:group});
   if(process.argv.includes('--browser')){
     browser=await require('playwright').chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});

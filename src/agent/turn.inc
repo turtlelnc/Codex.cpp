@@ -201,6 +201,10 @@ private:
     if (conversation.design_mode && turn_policy.can_write() && !group.allowed(lead, "design_review"))
       throw std::runtime_error("Writable Design mode requires design_review. Enable it for the group "
                                "and primary agent or use read-only Design planning.");
+    const bool workflow = user_prompt.rfind("/workflow ",0)==0;
+    if(workflow && (group.root.empty() || continuing || conversation.design_mode || review_only ||
+        !conversation.pending_images.empty() || !conversation.pending_mentions.empty()))
+      throw std::runtime_error("Workflows require enabled SubAgent and a standalone text task outside Design mode");
     if (!session.close_unconfirmed_calls()) {
       std::cerr << "cannot save interrupted tool results\n";
       return 3;
@@ -272,6 +276,25 @@ private:
     session.emit(EventKind::TurnStarted, "{\"task\":\"" + json_escape(user_prompt) + "\",\"sandbox\":\"" +
                                              sandbox_name(turn_policy.sandbox) + "\"}");
     conversation.pending_images.clear();
+    if(workflow){
+      try {
+        agent_group::FlowRun flow{group,turn_policy,lead,{}};
+        auto answer=flow.run(user_prompt);
+        if(!session.record_item(json_dump(plugin_object({{"role",plugin_string("assistant")},{"content",plugin_string(answer)}}))) ||
+          !session.append_transcript("\n[assistant final]\n"+answer+"\n"))
+          throw std::runtime_error("Cannot save workflow result");
+        conversation.last_assistant=answer;
+        if(tui) tui->stream_assistant(answer);
+        else std::cout<<answer<<'\n';
+        if(frontend && frontend->active) frontend->event("assistant.final",json_dump(plugin_object({{"text",plugin_string(answer)}})));
+        plugin_turn_status="completed";
+        session.emit(EventKind::TurnCompleted,R"({"status":"completed"})");
+        return 0;
+      } catch(...) {
+        session.emit(EventKind::TurnCompleted,R"({"status":"error"})");
+        throw;
+      }
+    }
     for (uint64_t step = 1; !opt.max_steps || step <= *opt.max_steps; ++step) {
 #if !defined(_WIN32)
       if (tui_interrupt_requested) {
