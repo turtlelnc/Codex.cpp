@@ -60,6 +60,18 @@ static std::string model_input_item(const std::string &raw) {
   }
   return raw;
 }
+static std::vector<std::string> responses_history(const Session &session) {
+  auto input = paired_items(session);
+  for (auto &item : input)
+    item = model_input_item(item);
+  input.erase(std::remove_if(input.begin(), input.end(),
+                             [](const std::string &item) {
+                               return json_string_field(item, "type") ==
+                                      std::optional<std::string>("codex_reasoning");
+                             }),
+              input.end());
+  return input;
+}
 static std::vector<std::string> chat_history(const Session &session, const std::string &instructions,
                                              bool carry_reasoning = false) {
   const auto items = paired_items(session);

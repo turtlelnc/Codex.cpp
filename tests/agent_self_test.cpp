@@ -36,6 +36,28 @@ auto check =[&](bool ok,const char* what){std::cout <<(ok ? "PASS " : "FAIL ")<<
 #include "settings_checks.inc"
 {
   Session history;
+  const std::string image = "data:image/png;base64,AAAA";
+  append_tool_images(history.items, {"preview_screenshot", "shot", "{}"}, {0, "ok", {image}});
+  const auto responses = responses_history(history);
+  const auto chat = chat_history(history, "inspect");
+  check(responses.size() == 1 && responses.front().find(image) != std::string::npos &&
+        responses.front().find("codex_tool_image") == std::string::npos &&
+        responses.front().find("input_image") != std::string::npos && chat.size() == 2 &&
+        chat.back().find(image) != std::string::npos && chat.back().find("image_url") != std::string::npos,
+        "Tool images reach both wire formats without internal markers");
+  ToolRouter router;
+  Options options;
+  options.no_tools = true;
+  std::optional<TuiRenderer> ui;
+  agent_group::Workflow workflow(ApiClient{}, router, history, options, ui);
+  const auto node = parse_json(R"({"provider":"codex","model":"fixture"})");
+  for (bool wait : {false, true}) {
+    options.wait_quota = wait;
+    check(workflow.client(*node).wait_quota == wait, "Explicit Codex agent honors quota wait policy");
+  }
+}
+{
+  Session history;
   const std::string call = R"({"type":"function_call","name":"read","call_id":"x","arguments":"{}"})";
   const std::string output = R"({"type":"function_call_output","call_id":"x","output":"done"})";
   history.items = {output, call, output, call};
