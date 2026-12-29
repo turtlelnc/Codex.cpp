@@ -2397,6 +2397,116 @@ function selectSettings(tab, focus = false) {
   }
   $('preference-status').textContent = '';
 }
+async function editAgents(ticket) {
+  const panel = $('settings-panel-agents');
+  panel.replaceChildren();
+  const [saved, catalog] = await Promise.all([rpc('preferences'), rpc('providers')]);
+  if (ticket !== settingsTicket) return;
+  const group = saved.agent_group;
+  if (!group) {
+    panel.textContent = '当前服务器尚未支持 SubAgent。';
+    return;
+  }
+  const toggle = el('input');
+  toggle.type = 'checkbox';
+  toggle.checked = saved.subagents;
+  const enable = el('label', '启用 SubAgent', 'preference');
+  enable.append(toggle);
+  const form = el('div', undefined, 'agent-editor');
+  function control(parent, label, value, update, choices = null, multiline = false) {
+    const field = el('label', label);
+    const input = el(choices ? 'select' : multiline ? 'textarea' : 'input');
+    if (choices) {
+      for (const [id, title] of choices) input.add(new Option(title, id));
+      if (![...input.options].some(o => o.value === value)) input.add(new Option('已失效 · ' + value, value));
+    }
+    input.value = value;
+    input.oninput = () => update(input.value);
+    field.append(input);
+    parent.append(field);
+    return input;
+  }
+  function toolField(parent, item) {
+    control(parent, '可用工具', (item.tools || []).join(', '), value => {
+      item.tools = value.split(/[,，\s]+/).filter(Boolean);
+    });
+  }
+  function button(title, handler) {
+    const b = el('button', title);
+    b.type = 'button';
+    b.onclick = handler;
+    return b;
+  }
+  const status = el('p', '', 'settings-description');
+  status.setAttribute('role', 'status');
+  const save = button('保存分组', async () => {
+    save.disabled = true;
+    try {
+      await rpc('preferences_save', { subagents: toggle.checked, agent_group: group });
+      status.textContent = '已保存，下次任务生效。';
+    } catch (e) { status.textContent = e.message; }
+    finally { save.disabled = false; }
+  });
+  save.classList.add('primary');
+  function draw() {
+    form.replaceChildren();
+    control(form, '主智能体（切换工作流）', group.root, id => { group.root = id; draw(); },
+      group.agents.map(n => [n.id, n.id]));
+    control(form, '全组提示词', group.prompt || '', v => group.prompt = v, null, true);
+    toolField(form, group);
+    form.append(el('small', '工具名用逗号分隔，* 表示全部，留空禁用。每个智能体只能使用全组允许的工具。委派由下级关系控制。'));
+    const providers = [['current', '当前会话'], ...catalog.providers.filter(p => p.id !== 'cli').map(p => [p.id, p.name])];
+    for (const node of group.agents) {
+      const card = el('details');
+      card.open = node.id === group.root;
+      const summary = el('summary');
+      const describe = () => summary.textContent = (node.id === group.root ? '主 · ' : '') + node.id +
+        ' · ' + (node.model || '当前模型') + (node.children?.length ? ' → ' + node.children.join(', ') : '');
+      describe();
+      card.append(summary);
+      control(card, '提供商', node.provider || 'current', v => node.provider = v, providers);
+      control(card, '模型 ID（当前会话可留空）', node.model || '', v => { node.model = v; describe(); });
+      control(card, '自定义工具名（自动加 agent_ 前缀，留空使用 subagent）', node.tool || '', v => node.tool = v);
+      control(card, '角色与要求（留空由上级分工）', node.prompt || '', v => node.prompt = v, null, true);
+      toolField(card, node);
+      card.append(el('strong', '可委派的下级'));
+      for (const other of group.agents.filter(n => n !== node)) {
+        const option = el('label', other.id, 'agent-child');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = node.children?.includes(other.id);
+        box.onchange = () => {
+          node.children = (node.children || []).filter(id => id !== other.id);
+          if (box.checked) node.children.push(other.id);
+          describe();
+        };
+        option.prepend(box);
+        card.append(option);
+      }
+      if (node.id !== group.root) card.append(button('移除智能体', () => {
+        group.agents = group.agents.filter(n => n !== node);
+        for (const n of group.agents) n.children = (n.children || []).filter(id => id !== node.id);
+        draw();
+      }));
+      form.append(card);
+    }
+    const id = control(form, '新智能体 ID', '', () => {});
+    form.append(button('添加智能体', () => {
+      const name = id.value.trim();
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name) || group.agents.some(n => n.id === name)) {
+        status.textContent = '请填写唯一 ID，使用英文字母、数字、下划线或连字符。';
+        return;
+      }
+      group.agents.push({ id: name, provider: 'current', model: '', prompt: '', tools: [], children: [] });
+      draw();
+      form.querySelector('details:last-of-type').open = true;
+      status.textContent = '请在上级智能体中勾选新增成员，或将它设为主智能体。';
+    }));
+  }
+  draw();
+  panel.append(enable, el('p', '主模型负责分工与审查。委派会将任务发送给指定提供商，并使用额外额度。', 'settings-description'), form, save, status);
+}
+
 async function showSettings(tab = 'general', focus = false) {
   if (!$('workspace-settings').open) $('workspace-settings').showModal();
   selectSettings(tab, focus);
@@ -2404,6 +2514,7 @@ async function showSettings(tab = 'general', focus = false) {
   try {
     await loadPreferences();
     if (ticket !== settingsTicket || !$('workspace-settings').open) return;
+    if (tab === 'agents') await editAgents(ticket);
     if (tab === 'providers') await fillProviders();
     if (tab === 'team') await openTeam();
     if (tab === 'plugins') await openPluginSettings(ticket);

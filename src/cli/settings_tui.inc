@@ -9,6 +9,7 @@ static J save_preferences(const fs::path& home,const fs::path& root,const std::s
   for(const auto& entry:preference_definitions())if(auto value=patch.get(entry.key)){
     require(value->kind==J::Other&&(value->value=="true"||value->value=="false"),"Preference must be a boolean");next.fields[entry.key]=*value;
   }
+  if(auto group=patch.get("agent_group")){validate_agents(*group);next.fields["agent_group"]=*group;}
   if (const auto* steps = patch.get("max_steps")) {
     validate_step_preference(*steps);
     next.fields["max_steps"] = *steps;
@@ -49,6 +50,7 @@ static void apply_settings_provider(const native_web::App& app,Options& options,
   api.chatgpt_auth=next.provider=="codex";api.wait_quota=api.chatgpt_auth&&options.wait_quota;
   while(!api.base_url.empty()&&api.base_url.back()=='/')api.base_url.pop_back();
 }
+#include "agent_settings.inc"
 static std::string settings_console(TuiRenderer& ui,Options& options,ApiClient& api,TeamConsole* team,const fs::path& binary,std::string& active_provider){
   using namespace native_web;
   auto current = options;
@@ -75,12 +77,12 @@ static std::string settings_console(TuiRenderer& ui,Options& options,ApiClient& 
   if (!team) return providers();
   for(;;){try{
     int section=ui.settings_menu("Settings","Shared with WebUI for this local profile and workspace. No model usage to open settings.",
-      {"General / assistance","Models and reasoning","Providers and account","Team","Plugins","About / data and updates","Back"});
-    if(section<0||section==6)return {};
+      {"General / assistance","Models and reasoning","Providers and account","Team","Plugins","About / data and updates","SubAgent groups","Back"});
+    if(section<0||section==7)return {};if(section==6){edit_agent_group(ui,application);continue;};
     if(section==0||section==1){
       for(;;){auto values=application.rpc(obj({{"op",str("preferences")}}));
         std::vector<const PreferenceDefinition*> entries;std::vector<std::string> labels;
-        for(const auto& entry:preference_definitions())if((section==1)==(std::string(entry.key)=="carry_reasoning")){entries.push_back(&entry);labels.push_back(std::string(flag(values,entry.key)?"[on] ":"[off] ")+entry.label);}
+        for(const auto& entry:preference_definitions())if(std::string(entry.key)!="subagents"&&(section==1)==(std::string(entry.key)=="carry_reasoning")){entries.push_back(&entry);labels.push_back(std::string(flag(values,entry.key)?"[on] ":"[off] ")+entry.label);}
         if(section==1)labels.push_back("Choose model / reasoning effort");labels.push_back("Back");
         int choice=ui.settings_menu(section==0?"General / assistance":"Models and reasoning",section==0?"Applies to WebUI assistance; TUI does not generate background suggestions.":"Only provider-returned Chat reasoning can be resent. Hidden reasoning is unavailable. Required tool-mode reasoning history stays automatic. Changes apply to the next task; explicit CLI overrides take precedence.",labels);
         if(choice<0||choice==static_cast<int>(labels.size()-1))break;

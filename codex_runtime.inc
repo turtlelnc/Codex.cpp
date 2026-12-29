@@ -131,6 +131,7 @@ static void request_tui_interrupt(int){tui_interrupt_requested=1;}
 #include "src/cli/settings_tui.inc"
 #include "src/runtime/session_lock.inc"
 #include "src/cli/busy_input.inc"
+#include "src/agent/group.inc"
 #include "src/agent/turn.inc"
 #include "src/cli/bootstrap.inc"
 #include "src/cli/session.inc"

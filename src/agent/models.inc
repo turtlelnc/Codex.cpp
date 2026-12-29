@@ -96,7 +96,7 @@ static std::optional<std::vector<ModelInfo>> builtin_read_models(const ApiClient
     }
     h.push_back("Authorization: Bearer " + api.api_key);
   }
-  auto r = web_post(api.base_url + (api.style == ApiStyle::Responses ? "/v1/models" : "/models"), "",
+  auto r = web_post(api.endpoint(api.style == ApiStyle::Responses ? "/v1/models" : "/models"), "",
                     "application/json", h, true);
   if (r.status != 200 || !r.error.empty()) {
     err = "Model list not available from this provider (HTTP " + std::to_string(r.status) + ")";

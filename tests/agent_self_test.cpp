@@ -34,6 +34,17 @@ auto check =[&](bool ok,const char* what){std::cout <<(ok ? "PASS " : "FAIL ")<<
 #endif
 }
 #include "settings_checks.inc"
+{
+  Session history;
+  const std::string call = R"({"type":"function_call","name":"read","call_id":"x","arguments":"{}"})";
+  const std::string output = R"({"type":"function_call_output","call_id":"x","output":"done"})";
+  history.items = {output, call, output, call};
+  const auto original = history.items;
+  auto wire = paired_items(history);
+  check(wire.size() == 4 && wire.front().find("read") != std::string::npos &&
+        wire[2].find("call_2_1") != std::string::npos && wire[3].find("call_2_1") != std::string::npos &&
+        history.items == original, "Drop orphan results, disambiguate reused IDs and close incomplete calls on wire only");
+}
 #include "plugin_permissions_checks.inc"
 #include "compaction_history_checks.inc"
 {

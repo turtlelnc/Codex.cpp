@@ -1,3 +1,55 @@
+// A resumed or compacted journal may begin in the middle of a tool exchange.
+// Only repair the outgoing copy. Preserve the original IDs in logs and on disk.
+static std::vector<std::string> paired_items(const Session &session) {
+  std::vector<std::string> result;
+  std::map<std::string, std::string> pending;
+  std::set<std::string> seen;
+  auto close_batch = [&]() {
+    for (const auto &entry : pending)
+      result.push_back(json_dump(
+          plugin_object({{"type", plugin_string("function_call_output")},
+                         {"call_id", plugin_string(entry.second)},
+                         {"output", plugin_string("No recorded result; verify before retrying.")}})));
+    pending.clear();
+  };
+  bool returning = false;
+  for (const auto &raw : session.items) {
+    auto item = parse_json(raw);
+    if (!item)
+      continue;
+    auto type = item->get("type") ? item->get("type")->str() : std::string{};
+    if (type == "function_call_output") {
+      auto found = pending.find(item->get("call_id") ? item->get("call_id")->str() : std::string{});
+      if (found == pending.end())
+        continue;
+      returning = true;
+      item->fields["call_id"] = plugin_string(found->second);
+      pending.erase(found);
+      result.push_back(json_dump(*item));
+      continue;
+    }
+    if (type != "function_call" || returning)
+      close_batch();
+    returning = false;
+    if (type != "function_call") {
+      result.push_back(raw);
+      continue;
+    }
+    auto id = item->get("call_id") ? item->get("call_id")->str() : std::string{};
+    if (id.empty() || pending.count(id))
+      continue;
+    auto wire = id;
+    size_t suffix = 0;
+    while (!seen.insert(wire).second)
+      wire = "call_" + std::to_string(result.size()) + "_" + std::to_string(++suffix);
+    pending.emplace(id, wire);
+    item->fields["call_id"] = plugin_string(wire);
+    result.push_back(json_dump(*item));
+  }
+  close_batch();
+  return result;
+}
+
 static std::string model_input_item(const std::string &raw) {
   auto j = parse_json(raw);
   if (j && json_string_field(raw, "type") == std::optional<std::string>("codex_tool_image")) {
@@ -10,16 +62,16 @@ static std::string model_input_item(const std::string &raw) {
 }
 static std::vector<std::string> chat_history(const Session &session, const std::string &instructions,
                                              bool carry_reasoning = false) {
+  const auto items = paired_items(session);
   std::vector<std::string> messages = {"{\"role\":\"system\",\"content\":\"" + json_escape(instructions) +
                                        "\"}"};
   std::vector<std::string> calls;
   std::string pending_reasoning, pending_content = "null";
   bool pending_reasoning_present = false;
-  const bool uses_reasoning_extension =
-      std::any_of(session.items.begin(), session.items.end(), [](const std::string &raw) {
-        return json_string_field(raw, "type") == std::optional<std::string>("codex_reasoning") &&
-               json_string_field(raw, "format") != std::optional<std::string>("responses");
-      });
+  const bool uses_reasoning_extension = std::any_of(items.begin(), items.end(), [](const std::string &raw) {
+    return json_string_field(raw, "type") == std::optional<std::string>("codex_reasoning") &&
+           json_string_field(raw, "format") != std::optional<std::string>("responses");
+  });
   auto flush_calls = [&]() {
     if (!calls.empty()) {
       messages.push_back("{\"role\":\"assistant\",\"content\":" + pending_content +
@@ -34,8 +86,8 @@ static std::vector<std::string> chat_history(const Session &session, const std::
       pending_content = "null";
     }
   };
-  for (size_t item_index = 0; item_index < session.items.size(); ++item_index) {
-    const auto item = model_input_item(session.items[item_index]);
+  for (size_t item_index = 0; item_index < items.size(); ++item_index) {
+    const auto item = model_input_item(items[item_index]);
     auto j = parse_json(item);
     if (!j)
       continue;
@@ -76,9 +128,9 @@ static std::vector<std::string> chat_history(const Session &session, const std::
         }
         messages.push_back("{\"role\":\"user\",\"content\":" + join_json_array(parts) + "}");
       } else {
-        const bool tool_preamble = role->str() == "assistant" && item_index + 1 < session.items.size() &&
-                                   json_string_field(session.items[item_index + 1], "type") ==
-                                       std::optional<std::string>("function_call");
+        const bool tool_preamble =
+            role->str() == "assistant" && item_index + 1 < items.size() &&
+            json_string_field(items[item_index + 1], "type") == std::optional<std::string>("function_call");
         if (tool_preamble) {
           pending_content = content ? json_dump(*content) : "null";
         } else if (role->str() == "assistant" && carry_reasoning &&
