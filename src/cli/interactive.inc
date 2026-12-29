@@ -125,6 +125,68 @@ int CliSession::interact() {
       say("WebUI is active; use it, or /web stop to resume terminal tasks.");
       continue;
     }
+    if (token == "/tasks" || token == "/agents" || token == "/workflows" || token == "/checkpoints" ||
+        (token == "/workflow" && args.empty())) {
+      try {
+        using namespace native_web;
+        std::ostringstream out;
+        if (token == "/tasks") {
+          auto stream = session.store->open(session.events_path);
+          std::string raw;
+          std::deque<std::string> recent;
+          while (std::getline(*stream, raw)) {
+            if (raw.find("task.state") == std::string::npos)
+              continue;
+            auto event = parse_json(raw);
+            if (!event || text(*event, "type") != "task.state")
+              continue;
+            auto info = field(*event, "payload");
+            recent.push_back(text(*event, "timestamp") + " " + (text(info, "parent").empty() ? "" : "  > ") +
+                             text(info, "agent") + " " + text(info, "status") + "  ~" +
+                             field(info, "input_tokens").value + " in / " +
+                             field(info, "output_tokens").value + " out");
+            if (recent.size() > 50)
+              recent.pop_front();
+          }
+          for (auto &row : recent)
+            out << row << "\n";
+        } else {
+          auto home = own_auth_path().parent_path();
+          auto config = field(load_preferences(home, opt.root), "agent_group");
+          if (token == "/agents" && tui) {
+            App app(opt.root, executable(argv[0]), home, opt, true);
+            edit_agent_group(*tui, app);
+            continue;
+          }
+          if (token == "/agents")
+            out << RemoteTeamConsole::pretty(config);
+          else {
+            auto flows = field(config, "workflows");
+            for (const auto &entry : flows.fields) {
+              if (token == "/checkpoints") {
+                auto path =
+                    session.dir / (session.id + ".flow-" + digest(entry.first).substr(0, 16) + ".json");
+                if (fs::exists(path)) {
+                  auto saved = read_json(path);
+                  out << entry.first << "  " << text(saved, "state") << "  "
+                      << field(saved, "values").fields.size() << " steps\n";
+                }
+              } else
+                out << entry.first << "  " << entry.second.items.size() << " steps\n";
+            }
+            out << "/workflow run NAME TASK  |  /workflow resume NAME";
+          }
+        }
+        auto message = out.str().empty() ? "No tasks yet" : out.str();
+        if (tui)
+          RemoteTeamConsole::view(*tui, token, message);
+        else
+          say(message);
+      } catch (const std::exception &e) {
+        say(e.what(), true);
+      }
+      continue;
+    }
     if (token == "/settings" || (token == "/provider" && args.empty() && tui)) {
       if (!tui) {
         say("Settings require TUI mode (--ui tui), or open WebUI. No model request was made.");

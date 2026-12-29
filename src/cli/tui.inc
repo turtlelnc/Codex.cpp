@@ -56,6 +56,9 @@ return 32; } struct SlashCommandDef{const char* name;const char* description; };
   {"/title","configure which items appear in the terminal title"},{"/statusline","configure which items appear in the status line"},
   {"/mcp","list connected local MCP stdio servers and tools"},{"/logout","log out of Codex"},
   {"/personality","choose a communication style for Codex"},
+  {"/agents","configure delegation and workflows"},{"/workflows","list workflow definitions"},
+  {"/workflow","run NAME TASK or resume NAME"},{"/tasks","show recent task activity"},
+  {"/checkpoints","list session workflow checkpoints"},
   // C++ port helpers. Hidden from the default popup but still accepted.
   {"/help","show available commands"},{"/sessions","list local saved sessions"},{"/history","show input history"}, {"/quit","exit Codex"},
 };

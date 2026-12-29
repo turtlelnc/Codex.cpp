@@ -638,3 +638,15 @@ dialog pre { max-height: 38vh; overflow: auto; background: var(--bg); padding: 1
 }
 .agent-editor textarea { min-height:70px; resize:vertical; }
 .agent-editor small { color:var(--muted); }
+.flow-editor,.flow-node { display:grid; gap:10px; min-width:0; }
+.flow-editor { border-top:1px solid var(--line); padding-top:12px; }
+.flow-editor h3 { margin:0; }
+.flow-node { padding:12px; border:1px solid var(--line); border-radius:10px; }
+.flow-node + .flow-node::before { content:"↓"; margin:-23px auto 0; background:var(--bg); }
+.flow-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; overflow-wrap:anywhere; }
+.flow-actions > :first-child { flex:1 1 112px; }
+.flow-actions[draggable] { cursor:grab; }
+.flow-node textarea:invalid { border-color:#b74141; }
+#task-tree { margin:8px auto; width:min(100%,var(--col)); max-height:25vh; overflow:auto; font-size:13px; }
+#task-tree summary { cursor:pointer; color:var(--muted); }
+#task-tree .flow-actions { padding:6px 0; border-bottom:1px solid var(--line); }

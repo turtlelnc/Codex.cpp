@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <thread>
 #include <future>
+#include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

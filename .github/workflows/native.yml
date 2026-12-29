@@ -289,6 +289,8 @@ jobs:
         env:
           CODEX_ARTIFACT_DIR: ${{ runner.temp }}/plugin-browser
         run: NODE_PATH="$RUNNER_TEMP/plugin-tests/node_modules" node tests/settings_test.cjs build/codex-cpp --browser --tui
+      - name: Verify workflow editor and multi-agent execution
+        run: NODE_PATH="$RUNNER_TEMP/plugin-tests/node_modules" node tests/subagent_test.cjs build/codex-cpp --browser
       - name: Verify portable WebUI bridge in Chromium
         run: NODE_PATH="$RUNNER_TEMP/plugin-tests/node_modules" node tests/portable_web_test.cjs build/codex-cpp
       - name: Verify manual-trust startup also freezes worker resources
