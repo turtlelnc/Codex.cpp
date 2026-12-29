@@ -1,0 +1,135 @@
+// Two API dialects and three agents, with no external model or credentials.
+const {spawn} = require('node:child_process');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const http = require('node:http');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-group-'));
+fs.writeFileSync(path.join(root,'AGENTS.md'),'WORKSPACE_FIXTURE_RULE');
+const calls = [];
+const delegate = (id, agent) => ({
+  type: 'function_call', name: 'subagent', call_id: id,
+  arguments: JSON.stringify({agent, task:'task for '+agent})
+});
+const provider = http.createServer(async (req,res) => {
+  let data='';
+  for await(const chunk of req) data+=chunk;
+  const body=JSON.parse(data);
+  calls.push({body,url:req.url,key:req.headers.authorization});
+  res.setHeader('Content-Type','application/json');
+  if(body.messages) {
+    const call={name:'agent_proof',call_id:'nested',arguments:JSON.stringify({task:'verify'})};
+    const message=body.messages.at(-1).role==='tool'
+      ? {content:'reviewed worker'}
+      : {reasoning_content:'preserve',content:null,tool_calls:[{type:'function',id:call.call_id,
+          function:{name:call.name,arguments:call.arguments}}]};
+    res.end(JSON.stringify({choices:[{message}]}));
+  } else {
+    const output=body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent')
+      ? [delegate('call-'+calls.length,'reviewer')]
+      : [{type:'message',role:'assistant',content:[{type:'output_text',text:'done '+body.model}]}];
+    res.end(JSON.stringify({output}));
+  }
+});
+const listen = server => new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve(server.address().port)));
+let service,browser;
+async function wait(fn) {
+  for(let i=0;i<300;++i){
+    if(await fn())return;
+    await new Promise(r=>setTimeout(r,50));
+  }
+  throw Error('Timed out waiting for WebUI');
+}
+(async()=>{
+  const base='http://127.0.0.1:'+await listen(provider);
+  const probe=http.createServer();
+  const port=await listen(probe);
+  await new Promise(r=>probe.close(r));
+  const origin='http://127.0.0.1:'+port;
+  service=spawn(path.resolve(process.argv[2]),['web','--port',String(port),'--root',root],{
+    env:{...process.env,CODEX_CPP_HOME:path.join(root,'profile'),NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1'}
+  });
+  let headers;
+  await wait(async()=>{
+    const response=await fetch(origin+'/api/me').catch(()=>null);
+    if(!response)return false;
+    headers={'Content-Type':'application/json',Origin:origin,'X-Codex-Protocol':'1',
+      Cookie:response.headers.get('set-cookie').split(';')[0],'X-CSRF-Token':(await response.json()).csrf};
+    return true;
+  });
+  async function rpc(op,params={},expected=200) {
+    const response=await fetch(origin+'/api/rpc',{method:'POST',headers,body:JSON.stringify({op,...params})});
+    const data=await response.json();
+    assert.equal(response.status,expected,JSON.stringify(data));
+    return data.result;
+  }
+  const initial=await rpc('preferences');
+  assert.equal(initial.subagents,true);
+  const first=await rpc('provider_save',{name:'first',base_url:base+'/v1',models:['lead'],api:'responses',key:'primary'});
+  const second=await rpc('provider_save',{name:'second',base_url:base+'/v1',models:['review'],api:'chat',key:'secondary'});
+  await rpc('provider_use',{id:first.id});
+  const group={root:'lead',prompt:'shared rules',tools:['read_file'],agents:[
+    {id:'lead',model:'lead',provider:first.id,tools:['*'],children:['reviewer']},
+    {id:'reviewer',model:'review',provider:second.id,prompt:'check work',tools:['read_file'],children:['worker']},
+    {id:'worker',tool:'proof',provider:'current',model:'worker',tools:[],children:[]}
+  ]};
+  group.agents[2].children=['lead'];
+  await rpc('preferences_save',{agent_group:group},400);
+  assert.deepEqual(await rpc('preferences'),initial);
+  group.agents[2].children=[];
+  await rpc('preferences_save',{agent_group:group});
+  async function send(text){
+    await rpc('send',{text,request_id:text});
+    await wait(async()=>{
+      const snap=await rpc('snapshot');
+      if(snap.busy)return false;
+      assert.equal(snap.error,'');
+      return true;
+    });
+  }
+  for(const turn of ['first','second']){
+    const start=calls.length;
+    await send(turn);
+    const batch=calls.slice(start);
+    assert.deepEqual(batch.map(c=>c.body.model),['lead','review','worker','review','lead']);
+    assert.deepEqual(batch.map(c=>c.key),['Bearer primary','Bearer secondary','Bearer primary','Bearer secondary','Bearer primary']);
+    assert.deepEqual(batch[0].body.tools.map(t=>t.name),['read_file','subagent']);
+    assert.equal(batch[0].url,'/v1/responses');
+    assert.equal(batch[1].url,'/v1/chat/completions');
+    assert.deepEqual(batch[1].body.tools.map(t=>t.function.name),['read_file','agent_proof']);
+    assert.match(batch[1].body.messages[1].content,/WORKSPACE_FIXTURE_RULE/);
+    assert.doesNotMatch(JSON.stringify(batch[2].body.input),/WORKSPACE_FIXTURE_RULE/);
+    assert.match(batch[1].body.messages[0].content,/shared rules[\s\S]*check work/);
+    assert.equal(batch[2].body.tools,undefined);
+    assert.equal(batch[2].body.tool_choice,undefined);
+    assert.equal(batch[2].body.input.length,1);
+    const history=batch[3].body.messages;
+    assert.equal(history.at(-2).reasoning_content,'preserve');
+    assert.equal(history.at(-2).tool_calls[0].id,history.at(-1).tool_call_id);
+    const input=batch[4].body.input;
+    assert.equal(input.at(-1).call_id,input.at(-2).call_id);
+    assert.match(input.at(-1).output,/reviewed worker/);
+    assert.equal(input.filter(i=>i.type==='function_call_output').length,turn==='first'?1:2);
+  }
+  if(process.argv.includes('--browser')){
+    browser=await require('playwright').chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
+    const page=await browser.newPage();
+    await page.goto(origin);
+    await page.locator('#settings-button').click();
+    await page.locator('#settings-agents').click();
+    const panel=page.locator('#settings-panel-agents');
+    await panel.getByText('保存分组').waitFor();
+    assert.equal(await panel.locator('details').count(),3);
+    await panel.locator('input[type=checkbox]').first().uncheck();
+    await panel.getByText('保存分组').click();
+    await panel.getByText('已保存，下次任务生效。').waitFor();
+  }else await rpc('preferences_save',{subagents:false});
+  assert.equal((await rpc('preferences')).subagents,false);
+  await send('disabled');
+  assert(!calls.at(-1).body.tools.some(t=>t.name==='subagent'));
+  console.log('PASS nested delegation, provider isolation, typed history, cycle rejection and disable');
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
+  if(browser)await browser.close();
+  service?.kill();
+  provider.close();
+  fs.rmSync(root,{recursive:true,force:true});
+});

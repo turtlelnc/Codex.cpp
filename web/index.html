@@ -145,8 +145,10 @@
       <button id="team-button" role="tab" data-settings="team" aria-controls="settings-panel-team" aria-selected="false" tabindex="-1" disabled>团队</button>
       <button id="plugin-button" role="tab" data-settings="plugins" aria-controls="settings-panel-plugins" aria-selected="false" tabindex="-1">插件</button>
       <button id="settings-about" role="tab" data-settings="about" aria-controls="settings-panel-about" aria-selected="false" tabindex="-1">关于与数据</button>
+      <button id="settings-agents" role="tab" data-settings="agents" aria-controls="settings-panel-agents" aria-selected="false" tabindex="-1">SubAgent 分组</button>
     </nav>
     <div class="settings-content">
+      <section id="settings-panel-agents" role="tabpanel" aria-labelledby="settings-agents" tabindex="0" hidden></section>
       <section id="settings-panel-general" role="tabpanel" aria-labelledby="settings-general" tabindex="0">
         <h3>常规</h3><p class="settings-description">对话辅助功能。设置按当前账号和工作区保存，与 TUI 共用。</p>
         <label class="preference"><span><strong>独立只读侧聊</strong><small>讨论时不打断主任务。手动提问会使用模型额度。</small></span><input type="checkbox" id="preference-side"></label>

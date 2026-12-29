@@ -66,6 +66,13 @@ struct ApiClient {
   // Bound model requests by the same 30-minute task limit as the WebUI. Silence
   // alone is not a connection failure: providers need not stream hidden reasoning.
   // Other host HTTP calls keep their existing shorter timeouts.
+  std::string endpoint(const std::string &path) const {
+    if (base_url.size() >= 3 && base_url.compare(base_url.size()-3,3,"/v1")==0 &&
+        path.rfind("/v1/",0)==0)
+      return base_url + path.substr(3);
+    return base_url + path;
+  }
+
   WebReply model_http(const std::string &url, const std::string &body,
                       const std::vector<std::string> &headers,
                       const std::function<void(const char *, size_t)> &consume = {},
@@ -320,7 +327,7 @@ struct ApiClient {
     }
     bool body_started = false;
     auto reply = model_http(
-        base_url + path, body, headers,
+        endpoint(path), body, headers,
         [&](const char *bytes, size_t size) {
           if (!body_started) {
             for (size_t i = 0; i < size; ++i)
@@ -384,8 +391,9 @@ struct ApiClient {
                          const std::function<void()> &on_tick = {}, bool watch_escape = false,
                          const std::function<void(const std::string &)> &on_reasoning = {}) const {
     std::string body = "{\"model\":\"" + json_escape(model) + "\",\"instructions\":\"" +
-                       json_escape(instructions) + "\",\"input\":" + input_json + ",\"tools\":" + tools_json +
-                       ",\"tool_choice\":\"auto\",\"parallel_tool_calls\":false";
+                       json_escape(instructions) + "\",\"input\":" + input_json;
+    if(tools_json != "[]" || chatgpt_auth)
+      body += ",\"tools\":" + tools_json + ",\"tool_choice\":\"auto\",\"parallel_tool_calls\":false";
     if (!reasoning_effort.empty())
       body += ",\"reasoning\":{\"effort\":\"" + json_escape(reasoning_effort) + "\"}";
     if (chatgpt_auth)

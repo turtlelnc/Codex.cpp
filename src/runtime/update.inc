@@ -30,19 +30,19 @@ static std::string asset(){
 #else
   return "codex-cpp-macos-x64";
 #endif
-#else
+#elif defined(__aarch64__) || defined(__x86_64__)
 #if defined(__aarch64__)
   const std::string base="codex-cpp-linux-arm64";
-#elif defined(__x86_64__)
-  const std::string base="codex-cpp-linux-x64";
 #else
-  throw std::runtime_error("No update asset for this CPU");
+  const std::string base="codex-cpp-linux-x64";
 #endif
 #if defined(__GLIBC__)
   return base+"-native";
 #else
   return base;
 #endif
+#else
+  throw std::runtime_error("No update asset for this CPU");
 #endif
 }
 static fs::path directory(){require(!portable_config.root.empty(),"Updater requires --portable-dir DIR");native_web::private_dir(portable_config.root);auto root=portable_config.root/"updates";native_web::private_dir(root);return root;}
