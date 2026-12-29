@@ -1,10 +1,38 @@
 // Core checks; build with the CMake codex-self-test target (links libgit2).
-#define main codex_runtime_main
-#include "../codex.cpp"
-#undef main
+#include "../codex_runtime.inc"
 
 static bool self_test(const fs::path& root){int failed = 0;std::error_code root_ec;fs::create_directories(root,root_ec);
 auto check =[&](bool ok,const char* what){std::cout <<(ok ? "PASS " : "FAIL ")<< what << '\n';if(!ok)++failed; };
+{
+  check(contains_plain_escape("x\033", 2), "Plain Esc interrupts a command");
+  check(!contains_plain_escape("\033[A\033OP", 6), "CSI and SS3 keys do not interrupt");
+  int polls = 0;
+  busy_input = [&](const char*, size_t) { ++polls; return true; };
+  check(!ProcessInterruptMonitor(false).requested() && polls == 0, "Unwatched command leaves input alone");
+  check(ProcessInterruptMonitor(true).requested() && polls == 1, "TUI can cancel a watched command");
+  busy_input = {};
+#if !defined(_WIN32)
+  termios before{}, during{}, after{};
+  if (tcgetattr(STDIN_FILENO, &before) == 0) {
+    struct Cancel {};
+    busy_input = [](const char*, size_t) -> bool { throw Cancel{}; };
+    bool cancelled = false;
+    try {
+      ProcessInterruptMonitor monitor(true);
+      check(tcgetattr(STDIN_FILENO, &during) == 0 && !(during.c_lflag & (ICANON | ECHO)),
+            "Esc monitoring disables canonical input and echo");
+      monitor.requested();
+    } catch (const Cancel&) {
+      cancelled = true;
+    }
+    busy_input = {};
+    check(cancelled && tcgetattr(STDIN_FILENO, &after) == 0 &&
+          before.c_lflag == after.c_lflag && before.c_iflag == after.c_iflag &&
+          before.c_cc[VMIN] == after.c_cc[VMIN] && before.c_cc[VTIME] == after.c_cc[VTIME],
+          "Callback exception restores terminal settings");
+  }
+#endif
+}
 #include "settings_checks.inc"
 #include "plugin_permissions_checks.inc"
 #include "compaction_history_checks.inc"
@@ -252,6 +280,20 @@ int main(int argc,char** argv){
   if(argc>1&&std::string(argv[1])=="--portable-download-check")return portable_download_check(argc,argv);
   if(argc==3 && std::string(argv[1])=="--creator-process-checks")return creator_process_checks(fs::u8path(argv[2]));
   if(argc>1 && (std::string(argv[1])=="--native-agent-git" || std::string(argv[1])=="--native-git-command" || std::string(argv[1])=="--native-child"))return codex_runtime_main(argc,argv);
-  const fs::path root=argc>1?fs::path(argv[1]):fs::temp_directory_path()/"codex-cpp-selftest";
-  return self_test(root)?0:1;
+  if (argc > 1)
+    return self_test(fs::path(argv[1])) ? 0 : 1;
+
+  // Settings, provider registries and journal tests persist data across calls.
+  const auto root = fs::temp_directory_path() / random_id("codex-cpp-selftest");
+  if (!fs::create_directory(root))
+    return 1;
+  if (!self_test(root)) {
+    std::cerr << "Self-test files retained at " << root << '\n';
+    return 1;
+  }
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  if (ec)
+    std::cerr << "Cannot remove temporary test files at " << root << '\n';
+  return 0;
 }

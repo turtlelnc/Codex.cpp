@@ -67,10 +67,17 @@ add_library(codex-resources STATIC "${CMAKE_CURRENT_BINARY_DIR}/codex_resources.
 target_compile_features(codex-resources PUBLIC cxx_std_17)
 target_include_directories(codex-resources PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
+add_library(codex-core STATIC src/core/json.cpp src/core/text.cpp src/core/files.cpp)
+target_compile_features(codex-core PUBLIC cxx_std_17)
+target_include_directories(codex-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+add_library(codex-protocol STATIC src/agent/protocol.cpp)
+target_link_libraries(codex-protocol PUBLIC codex-core)
+add_library(codex-http STATIC src/runtime/http.cpp)
+target_link_libraries(codex-http PUBLIC codex-core PRIVATE CURL::libcurl Threads::Threads)
 add_library(codex-runtime INTERFACE)
 target_compile_features(codex-runtime INTERFACE cxx_std_17)
 target_include_directories(codex-runtime INTERFACE "${codex_libgit2_SOURCE_DIR}/include")
-target_link_libraries(codex-runtime INTERFACE Threads::Threads libgit2package CURL::libcurl codex-resources ${CMAKE_DL_LIBS})
+target_link_libraries(codex-runtime INTERFACE codex-http codex-protocol Threads::Threads libgit2package CURL::libcurl codex-resources ${CMAKE_DL_LIBS})
 if(NOT WIN32)
   find_package(OpenSSL REQUIRED)
   target_link_libraries(codex-runtime INTERFACE OpenSSL::Crypto)
@@ -87,15 +94,32 @@ add_executable(codex-cpp codex.cpp)
 # Build this test target explicitly; no extra application-sized compile for users.
 add_executable(codex-self-test EXCLUDE_FROM_ALL tests/agent_self_test.cpp)
 add_executable(codex-transport-test EXCLUDE_FROM_ALL tests/http_transport_test.cpp)
-foreach(target codex-cpp codex-self-test codex-transport-test)
+add_executable(codex-core-test EXCLUDE_FROM_ALL tests/core_test.cpp)
+target_link_libraries(codex-core-test PRIVATE codex-protocol)
+target_link_libraries(codex-transport-test PRIVATE codex-http)
+target_link_libraries(codex-self-test PRIVATE codex-runtime)
+target_link_libraries(codex-cpp PRIVATE codex-runtime)
+foreach(target codex-core codex-protocol codex-http codex-cpp codex-self-test codex-transport-test codex-core-test)
   set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(${target} PRIVATE codex-runtime)
   if(MSVC)
     target_compile_options(${target} PRIVATE /utf-8 /W4 /bigobj)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   endif()
 endforeach()
+enable_testing()
+add_test(NAME core COMMAND codex-core-test)
+add_test(NAME runtime COMMAND codex-self-test)
+find_program(CODEX_NODE_EXECUTABLE node)
+if(CODEX_NODE_EXECUTABLE)
+  add_test(NAME cli COMMAND "${CODEX_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_dispatch_test.cjs" $<TARGET_FILE:codex-cpp>)
+  add_test(NAME transport COMMAND "${CODEX_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/http_transport_test.cjs" $<TARGET_FILE:codex-transport-test>)
+endif()
+add_custom_target(codex-check
+  COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" --output-on-failure
+  DEPENDS codex-core-test codex-cpp codex-self-test codex-transport-test
+  USES_TERMINAL VERBATIM)
+
 add_custom_target(codex-web-assets ALL
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/web $<TARGET_FILE_DIR:codex-cpp>/web
   DEPENDS codex-cpp

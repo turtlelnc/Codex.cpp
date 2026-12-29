@@ -242,12 +242,3 @@ return {getenv_or("COMSPEC","C:\\Windows\\System32\\cmd.exe"),"/d","/s","/c",com
 return {"/bin/sh","-c",command};
 #endif
 }
-
-struct TerminalInputScope{
-#if !defined(_WIN32)
-  termios saved{};bool valid=false;explicit TerminalInputScope(bool on){if(on&&isatty(STDIN_FILENO)&&tcgetattr(STDIN_FILENO,&saved)==0){auto raw=saved;raw.c_lflag&=static_cast<tcflag_t>(~(ICANON|ECHO));raw.c_iflag&=static_cast<tcflag_t>(~(ICRNL|IXON));raw.c_cc[VMIN]=0;raw.c_cc[VTIME]=0;valid=tcsetattr(STDIN_FILENO,TCSANOW,&raw)==0;}}
-  ~TerminalInputScope(){if(valid)tcsetattr(STDIN_FILENO,TCSANOW,&saved);}
-#else
-  explicit TerminalInputScope(bool){}
-#endif
-};

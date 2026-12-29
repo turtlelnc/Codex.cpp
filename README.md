@@ -8,9 +8,11 @@
 程序始终使用 [内置 Git（libgit2）](docs/LIBGIT2_TRIAL.md)：网页 Diff、多人协作、
 `apply_patch` 和 `git_read` / `git_write` 模型工具均无需系统 Git，沿用只读限制、写审批和系统沙箱。
 
+[源码结构与回归测试](docs/ARCHITECTURE.md) 介绍了各模块的职责、命令分发顺序及独立测试方式。
+
 ## 编译
 
-需要 CMake、C/C++ 编译器（主程序 C++17），不需要 Python。保留全部 `.inc` 源文件；
+需要 CMake、C/C++ 编译器（主程序 C++17），不需要 Python。构建时需保留 `src/` 和 `codex_runtime.inc`；
 CMake 将网页资源直接编入程序；`web/` 目录仅在开发和覆盖页面时使用。
 Linux/macOS 构建另需 OpenSSL 开发包及静态库；Windows 使用系统 Schannel。
 
