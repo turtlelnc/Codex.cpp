@@ -17,7 +17,7 @@ static bool plugin_save(const fs::path& path,const std::string& text,std::string
 #endif
   return true;
 }
-static std::optional<Json> plugin_json(const std::string& text){JsonReader reader{text};reader.unique_keys=true;return reader.complete();}
+static std::optional<Json> plugin_json(const std::string& text){return parse_json(text, DuplicateKeys::Reject);}
 struct PluginRegistry{
   std::vector<Plugin> entries;std::vector<std::string> errors;std::set<std::string> enabled_ids;
   std::function<void(const std::string&,const std::string&,const std::string&)> display;

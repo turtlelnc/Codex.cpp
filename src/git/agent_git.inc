@@ -383,45 +383,13 @@ ToolResult run_agent_tool(const std::string &tool, const std::string &arguments,
             why);
     require(worker.send(frame, why), why);
     worker.close_input();
-#if !defined(_WIN32)
-    struct Terminal {
-      termios saved{};
-      bool raw = false;
-      explicit Terminal(bool watch) {
-        if (watch && isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved) == 0) {
-          auto mode = saved;
-          mode.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
-          mode.c_iflag &= static_cast<tcflag_t>(~(ICRNL | IXON));
-          mode.c_cc[VMIN] = 0;
-          mode.c_cc[VTIME] = 0;
-          raw = tcsetattr(STDIN_FILENO, TCSANOW, &mode) == 0;
-        }
-      }
-      ~Terminal() {
-        if (raw)
-          tcsetattr(STDIN_FILENO, TCSANOW, &saved);
-      }
-    } terminal(watch);
-#endif
+    ProcessInterruptMonitor interrupts(watch);
     std::string output;
     char buffer[8192];
     auto until = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (true) {
-      if (watch && busy_input && busy_input("", 0))
+      if (interrupts.requested())
         return {130, "Interrupted; inspect workspace before retrying"};
-#if !defined(_WIN32)
-      if (tui_interrupt_requested)
-        return {130, "Interrupted; inspect workspace before retrying"};
-      if (terminal.raw && !busy_input) {
-        pollfd input{STDIN_FILENO, POLLIN, 0};
-        if (::poll(&input, 1, 0) > 0) {
-          char keys[64];
-          auto n = ::read(STDIN_FILENO, keys, sizeof keys);
-          if (n > 0 && contains_plain_escape(keys, n))
-            return {130, "Interrupted; inspect workspace before retrying"};
-        }
-      }
-#endif
       if (tick)
         tick();
       auto n = worker.receive(buffer, sizeof buffer, 100);

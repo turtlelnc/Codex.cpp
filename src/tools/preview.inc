@@ -46,7 +46,7 @@ public:
   ToolResult run(const std::string& args,const fs::path& root)override{return preview_capture(args,root);}
   ToolResult run_with_ui(const std::string& args,const fs::path& root,const std::function<void()>& tick,bool watch)override{return preview_capture(args,root,tick,watch);}
 };
-#include "codex_preview_session.inc"
+#include "src/tools/preview_session.inc"
 static int preview_cli(int argc,char** argv){try{
   if(argc==3&&std::string(argv[2])=="session"){
 #if !defined(_WIN32)

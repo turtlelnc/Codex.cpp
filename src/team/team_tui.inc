@@ -1,4 +1,4 @@
-#include "codex_team_remote_tui.inc"
+#include "src/team/team_remote_tui.inc"
 // Shares the same native manager, persistence and stopped-only rules as WebUI.
 struct TeamConsole {
   native_web::LocalService service;

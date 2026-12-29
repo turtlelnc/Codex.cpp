@@ -72,6 +72,7 @@ jobs:
         run: |
           binary=build/codex-cpp
           if [ "$RUNNER_OS" = Windows ]; then binary=build/Release/codex-cpp.exe; fi
+          node tests/cli_dispatch_test.cjs "$binary"
           node tests/long_session_test.cjs "$binary"
           node tests/context_budget_test.cjs "$binary"
           node tests/compaction_history_test.cjs "$binary"
@@ -195,7 +196,8 @@ jobs:
           node-version: 22
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap curl git
       - run: cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build-core --target codex-self-test codex-transport-test --parallel 2
+      - run: cmake --build build-core --target codex-core-test codex-self-test codex-transport-test --parallel 2
+      - run: ./build-core/codex-core-test
       - run: node tests/http_transport_test.cjs build-core/codex-transport-test
       - shell: bash
         run: |
