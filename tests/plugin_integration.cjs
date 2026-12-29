@@ -10,6 +10,12 @@ try{
  p=run(['--plugin',manifest,...options,'--','hello']);assert.equal(p.status,0,p.stderr);assert(p.stdout.includes('This reply came from a native module.'));assert(p.stdout.includes('model.delta'));
  p=run(['--plugin',manifest,...options,'--','run_plugin_tool']);assert.equal(p.status,0,p.stderr);assert(p.stdout.includes('tool.completed'));assert(p.stdout.includes('plugin_status'));
  p=run(['--plugin',manifest,...options,'--list-models']);assert.equal(p.status,0,p.stderr);assert.equal(JSON.parse(p.stdout)[0].id,'plugin-demo');
+ p=run(['--plugin',manifest,...options,'--','host_managed_demo']);
+ assert.equal(p.status,0,p.stderr);
+ const events=p.stdout.split('\n').filter(l=>l.startsWith('{')).map(l=>JSON.parse(l));
+ assert.deepEqual(events.filter(e=>e.type.startsWith('turn.')).map(e=>e.type),['turn.started','turn.completed']);
+ assert(events.some(e=>e.type==='model.delta'&&e.payload.text==='Managed'));
+ assert(p.stdout.includes('Managed reply'));
  // No arbitrary implicit overrides, wrong ABI, or out-of-bundle library paths.
  const original=JSON.parse(fs.readFileSync(manifest,'utf8'));
  const bundle=path.join(root,'bad');fs.mkdirSync(bundle);

@@ -91,7 +91,16 @@ static std::optional<std::vector<std::string>> checkpoint_context(const Json &re
   }
   return context;
 }
+struct SessionEvents {
+  using Listener = std::function<void(const std::string &)>;
+  std::vector<Listener> listeners;
+  void publish(const std::string &line) const {
+    if (session_observer) session_observer(line);
+    for (const auto &notify : listeners) notify(line);
+  }
+};
 struct Session {
+  SessionEvents events;
   fs::path root;
   fs::path dir;
   fs::path events_path;
@@ -293,8 +302,7 @@ struct Session {
       f << line.str() << '\n';
     if (echo_json)
       std::cout << line.str() << '\n' << std::flush;
-    if (session_observer)
-      session_observer(line.str());
+    events.publish(line.str());
   }
   bool append_transcript(const std::string &text) {
     std::ofstream file(transcript_path, std::ios::binary | std::ios::app);

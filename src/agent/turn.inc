@@ -29,17 +29,46 @@ struct TurnRunner {
   isolated_plugin::ReadTool *&isolated_tool;
   int operator()(const std::string &prompt, bool review_only = false, bool continuing = false) {
     try {
+      ManagedTurn managed(session, prompt, sandbox_name(review_only || conversation.plan_mode ?
+        SandboxMode::ReadOnly : opt.policy.sandbox), continuing);
+      bool builtin = false;
       auto result = plugin_call(
           "agent.turn",
           plugin_object({{"prompt", plugin_string(prompt)},
                          {"review_only", plugin_bool(review_only)},
                          {"continuing", plugin_bool(continuing)}}),
           [&](const Json &request, const plugin::Emit &) {
+            if (managed.active() || builtin) throw std::runtime_error("Turn already dispatched");
+            builtin = true;
             return plugin_object(
                 {{"exit_code", plugin_number(builtin_run_turn(plugin_text(request, "prompt"),
                                                               plugin_flag(request, "review_only"),
                                                               plugin_flag(request, "continuing")))}});
+          }, [&](const std::string &kind, const std::string &value) {
+            if (builtin) throw std::runtime_error("Turn already dispatched");
+            if (kind == "tick") {
+              if (tui && busy_input && busy_input("", 0)) throw std::runtime_error("Interrupted");
+              return;
+            }
+            if (kind == "activity") {
+              auto payload = parse_json(value);
+              if (payload && payload->kind == Json::Object) session.emit(EventKind::ModelActivity, value);
+              return;
+            }
+            managed.delta(kind == "text" ? "model.delta" : kind == "reasoning" ? "model.reasoning.delta" : kind, value);
           });
+      if (!builtin && (managed.active() || result.get("answer"))) {
+        auto answer = plugin_text(result, "answer");
+        managed.complete(answer);
+        conversation.last_assistant = answer;
+        conversation.pending_images.clear();
+        conversation.pending_mentions.clear();
+        if (tui) tui->stream_assistant(answer);
+        else std::cout << answer << '\n';
+        if (frontend && frontend->active)
+          frontend->event("assistant.final", json_dump(plugin_object({{"text", plugin_string(answer)}})));
+        return 0;
+      }
       return plugin_integer(result, "exit_code");
     } catch (const std::exception &e) {
       session.emit(EventKind::Error, "{\"message\":\"" + json_escape(e.what()) + "\"}");
