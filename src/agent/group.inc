@@ -143,7 +143,7 @@ struct Workflow {
     return permits(config, true) && permits(node, text(node, "id") == root);
   }
 
-  std::string specs(const J &node, bool chat) const {
+  std::string specs(const J &node, bool chat, bool *workspace_tools = nullptr) const {
     if (opt.no_tools)
       return "[]";
     auto all = parse_json(chat ? router.chat_specs_json() : router.specs_json());
@@ -163,6 +163,8 @@ struct Workflow {
         result.items.push_back(std::move(spec));
       }
     }
+    if (workspace_tools)
+      *workspace_tools = !result.items.empty();
     if (allowed(node, "subagent")) {
       auto spec = *parse_json(
           R"({"type":"function","name":"subagent","description":"Assign a self-contained task to one direct child and review its report. Only the task is shared.","parameters":{"type":"object","properties":{"agent":{"type":"string"},"task":{"type":"string"}},"required":["agent","task"],"additionalProperties":false}})");
@@ -238,12 +240,20 @@ struct Workflow {
   ToolResult run(const J &node, const std::string &task, const RuntimePolicy &policy) {
     auto api = client(node);
     const bool chat = api.style == ApiStyle::ChatCompletions;
-    auto tools = specs(node, chat);
+    bool workspace_tools = false;
+    auto tools = specs(node, chat, &workspace_tools);
     auto prompt =
         "You are a delegated agent. Complete the assigned task and report findings to your lead.\n" +
         instructions(node);
+    // Do not forward the lead's goal, project memory or conversation.
+    std::string context;
+    if (workspace_tools) {
+      auto bundle = PromptBuilder{opt.root, policy, api, false, {}, {}}.build();
+      context = bundle.contextual_user_prefix + "\n\n";
+      prompt = bundle.developer_instructions + "\n\n" + prompt;
+    }
     Session history;
-    history.items.push_back(json_dump(obj({{"role", str("user")}, {"content", str(task)}})));
+    history.items.push_back(json_dump(obj({{"role", str("user")}, {"content", str(context + task)}})));
     const auto label = "SubAgent " + text(node, "id") + " · " + api.model;
     auto tick = [&]() {
       if (tui)

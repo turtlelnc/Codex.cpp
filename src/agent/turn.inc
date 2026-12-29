@@ -164,6 +164,14 @@ private:
     } plugin_turn_scope{opt.root, plugin_turn_status};
     BusyInputScope input_scope(frontend, tui);
     const auto pending = session.pending_turn();
+    RuntimePolicy turn_policy = opt.policy;
+    if (conversation.plan_mode || review_only)
+      turn_policy.sandbox = SandboxMode::ReadOnly;
+    if (continuing && pending.second == "read-only")
+      turn_policy.sandbox = SandboxMode::ReadOnly;
+    if (conversation.design_mode && turn_policy.can_write() && !group.allowed(lead, "design_review"))
+      throw std::runtime_error("Writable Design mode requires design_review. Enable it for the group "
+                               "and primary agent or use read-only Design planning.");
     if (!session.close_unconfirmed_calls()) {
       std::cerr << "cannot save interrupted tool results\n";
       return 3;
@@ -193,11 +201,6 @@ private:
     design_review->skipped = false;
     design_review->pending = false;
     design_review->enabled = false;
-    RuntimePolicy turn_policy = opt.policy;
-    if (conversation.plan_mode || review_only)
-      turn_policy.sandbox = SandboxMode::ReadOnly;
-    if (continuing && pending.second == "read-only")
-      turn_policy.sandbox = SandboxMode::ReadOnly;
     design_review->enabled = conversation.design_mode && turn_policy.can_write();
     PromptBuilder prompt_builder{opt.root,
                                  turn_policy,

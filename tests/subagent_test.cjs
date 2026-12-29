@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const http = require('node:http');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-group-'));
+fs.writeFileSync(path.join(root,'AGENTS.md'),'WORKSPACE_FIXTURE_RULE');
 const calls = [];
 const delegate = (id, agent) => ({
   type: 'function_call', name: 'subagent', call_id: id,
@@ -68,7 +69,7 @@ async function wait(fn) {
   await rpc('provider_use',{id:first.id});
   const group={root:'lead',prompt:'shared rules',tools:['read_file'],agents:[
     {id:'lead',model:'lead',provider:first.id,tools:['*'],children:['reviewer']},
-    {id:'reviewer',model:'review',provider:second.id,prompt:'check work',tools:[],children:['worker']},
+    {id:'reviewer',model:'review',provider:second.id,prompt:'check work',tools:['read_file'],children:['worker']},
     {id:'worker',tool:'proof',provider:'current',model:'worker',tools:[],children:[]}
   ]};
   group.agents[2].children=['lead'];
@@ -94,7 +95,9 @@ async function wait(fn) {
     assert.deepEqual(batch[0].body.tools.map(t=>t.name),['read_file','subagent']);
     assert.equal(batch[0].url,'/v1/responses');
     assert.equal(batch[1].url,'/v1/chat/completions');
-    assert.deepEqual(batch[1].body.tools.map(t=>t.function.name),['agent_proof']);
+    assert.deepEqual(batch[1].body.tools.map(t=>t.function.name),['read_file','agent_proof']);
+    assert.match(batch[1].body.messages[1].content,/WORKSPACE_FIXTURE_RULE/);
+    assert.doesNotMatch(JSON.stringify(batch[2].body.input),/WORKSPACE_FIXTURE_RULE/);
     assert.match(batch[1].body.messages[0].content,/shared rules[\s\S]*check work/);
     assert.equal(batch[2].body.tools,undefined);
     assert.equal(batch[2].body.tool_choice,undefined);
