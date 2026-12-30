@@ -24,6 +24,11 @@ const provider = http.createServer(async (req, res) => {
     assert.equal(body.model, 'strict-history');
     assert.equal(body.tools, undefined);
     assert.equal(body.tool_choice, undefined);
+    if (turn === 1) {
+      const instructions = body.messages.find(({ role }) => role === 'system')?.content;
+      assert.match(instructions, /Prefer Git's SHA-256 object format/);
+      assert.match(instructions, /current embedded Git tools require SHA-1/);
+    }
     const conversation = body.messages.filter(({ role }) => role !== 'system' && role !== 'developer');
     assert.deepEqual(
       conversation.map(({ role, content }) => {

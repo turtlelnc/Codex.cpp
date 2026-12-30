@@ -87,7 +87,10 @@ static std::string render_permissions_instructions(const RuntimePolicy &policy) 
   out << "\nUse git_read and git_write for supported repository operations instead of shell Git. Use "
          "apply_patch with unified diff for code edits. Git tools only manage the current workspace "
          "repository; shared project publication and merge remain coordinator operations. Inspect HEAD via "
-         "git_read and supply it as target before mutations.\n";
+         "git_read and supply its full object ID as target before mutations. "
+         "Prefer Git's SHA-256 object format for new repositories when the Git tool and required remotes support it. "
+         "The current embedded Git tools require SHA-1. Preserve the object format of existing repositories "
+         "and use the remote's object format when cloning.\n";
   return out.str();
 }
 static std::string render_model_instructions(const ApiClient &api) {

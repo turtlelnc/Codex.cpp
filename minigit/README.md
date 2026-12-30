@@ -16,6 +16,9 @@ Only open metadata you are authorized to read. A `.git` file or `commondir` can 
 
 ## Remote compatibility
 
+When MiniGit adds initialization, use SHA-256 as the default for new standalone repositories. Open existing repositories in their configured format and use the format negotiated with the remote when cloning. Keep SHA-1 interoperability for repositories and servers that use it.
+For example, the Codex.cpp GitHub remote advertised `object-format=sha1` during a Git protocol v2 reference lookup.
+
 Replacing the application Git backend requires interoperable clone, fetch, push, pull, and remote management. Verify smart HTTP(S) against GitHub, GitLab, and Gitea with the same object history, refs, and working files as standard Git. Keep a local reference server in CI for deterministic protocol, cancellation, and interrupted-transfer tests. Exercise public clones and authenticated access separately. Run write tests against temporary repositories.
 
 Remote support depends on pack and delta handling, object validation, and transactional ref updates. Verify the received pack and required objects before publishing refs. Keep credentials in the host's credential layer and require the existing authorization and sandbox checks for network operations. GitHub pull requests, issues, and Actions use GitHub service APIs and have their own authorization and compatibility tests.
