@@ -61,7 +61,7 @@ Windows 多配置生成器使用 `build/Release/codex-cpp.exe` 与 `build/plugin
 | --- | --- |
 | `model.request` / `builtin.model` | 请求 `kind` 为 `chat`、`responses` 或 `text`；携带 `config` 及原调用需要的 `messages`/`input`/`tools`/`instructions`/`text`。messages/input/tools 是原协议 JSON 字符串。返回 `{id,text,calls:[{name,call_id,arguments}]}`，无正文时 text 为 null。支持流式通道。 |
 | `model.catalog` / `builtin.model` | 请求 `{config}`，返回 `[{id,description,default_effort,efforts:[]}]`。 |
-| `agent.turn` / `builtin.agent` | 请求 `{prompt,review_only,continuing}`，返回 `{exit_code}`；`next` 保留完整内置 Agent、队列、流式、取消、审批与 Git 行为。完全替换驱动的模块需自己实现相应协议与状态事件。 |
+| `agent.turn` / `builtin.agent` | 请求 `{prompt,review_only,continuing}`，可直接返回 `{"answer":"最终答复"}`，宿主负责保存对话、转发 text / reasoning 事件和完成回合。保留原有 `{exit_code}`；`next` 保留完整内置 Agent、队列、流式、取消、审批与 Git 行为。完全替换驱动的模块需自己实现相应协议与状态事件。 |
 | `prompt.build` / `builtin.prompt` | 请求/结果 `{instructions,user_prefix}`。这是最终提示词组装的替换点，不改变宿主实际权限。 |
 | `tool.execute` / `builtin.tools` | 已经过审批的 `{name,arguments,workspace}`；返回 `{exit_code,output,images:[]}`。调用 next 时禁止更改刚获批的工具、参数或工作区。 |
 | `tools.NAME` / 扩展自身 | 清单 tools 声明工具；请求 `{arguments,workspace}`，返回 `{exit_code,output}`。同样先经过宿主权限检查。 |

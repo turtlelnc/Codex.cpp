@@ -8,9 +8,11 @@
 程序始终使用 [内置 Git（libgit2）](docs/LIBGIT2_TRIAL.md)：网页 Diff、多人协作、
 `apply_patch` 和 `git_read` / `git_write` 模型工具均无需系统 Git，沿用只读限制、写审批和系统沙箱。
 
+[源码结构与回归测试](docs/ARCHITECTURE.md) 介绍了各模块的职责、命令分发顺序及独立测试方式。
+
 ## 编译
 
-需要 CMake、C/C++ 编译器（主程序 C++17），不需要 Python。保留全部 `.inc` 源文件；
+需要 CMake、C/C++ 编译器（主程序 C++17），不需要 Python。构建时需保留 `src/` 和 `codex_runtime.inc`；
 CMake 将网页资源直接编入程序；`web/` 目录仅在开发和覆盖页面时使用。
 Linux/macOS 构建另需 OpenSSL 开发包及静态库；Windows 使用系统 Schannel。
 
@@ -89,6 +91,21 @@ macOS 建议下载 `.zip`，Linux 建议下载 `.tar.gz`；解压后仍是一个
 浏览器直接下载裸文件时通常会丢失执行权限，Finder 可能将其当作文本文件。
 此时在终端对实际文件运行 `chmod +x 文件名`，再用 `./文件名` 启动。
 运行 `--licenses` 可查看内嵌许可证；平台限制和可选工具依赖见 [发行说明](docs/RELEASE_NOTES.md)。
+
+## SubAgent 分组
+
+在 TUI 设置的 **SubAgent groups** 或网页设置的 **SubAgent 分组** 中配置。默认开启，主模型 `lead` 和助手 `helper` 沿用当前模型。主模型按需分工、审查报告并答复。关闭后恢复单模型工作流。
+
+1. 先在提供商设置中保存服务地址、API 类型和密钥。给每个智能体选择提供商和模型。使用 `current` 时模型留空表示沿用当前会话模型。
+2. 指定一个主智能体，设置它可以委派的直接下级。例如让 lead 管理 reviewer 和 writer，再让 reviewer 管理 tester。多个上级可以共用 tester，不能形成环。切换主智能体即可改用另一棵子树。
+3. 组提示词适用于所有成员，个人提示词补充角色和要求。未指定的任务细节由上级分配。设置工具别名 `proof` 后，上级可以调用 `agent_proof(task)`，否则使用 `subagent(agent, task)`。
+4. 普通工具按组和个人许可列表的交集开放，`*` 代表全部，空列表禁用普通工具。委派权限由直接下级列表控制。默认助手没有普通工具。已有沙箱和审批规则继续生效。
+
+独立的无工具任务和仅使用 `read_file`、`list_dir` 的叶节点可并发请求模型，文件操作由宿主串行执行。默认自动调度，也可选择串行或并行。通过 `/agents` 设置分组，`/tasks` 查看进度。网页可导入 [需求审查示例](examples/workflows/review.json)。详见[工作流、检查点和可选存储](docs/WORKFLOWS.md)。
+
+子任务有独立对话记录，接收分配的任务和相应指令。获准使用普通工具的成员还会收到工作区指令、技能清单和环境信息。可写 Design 模式要求组和主智能体都允许 `design_review`。上级可以在任务中引用对话内容，获准使用工具的成员还可访问同一工作区。跨提供商委派会向相应服务发送数据，可能额外计费。每个子任务最多请求模型 12 次，每轮所有子任务合计最多 32 次。分组最多 32 个成员，配置最多 16000 字节。
+
+提供商需要支持 OpenAI 兼容的 Chat Completions 或 Responses 接口。承担分工或使用工具的模型还需支持函数调用。不同服务的配额、上下文长度、推理字段要求和内容政策可能导致请求失败。
 
 ## TUI 团队设置
 
@@ -414,3 +431,7 @@ codex-cpp --plugin-reviewed /absolute/isolated.json SHA256 web --root /absolute/
 撤销持久授权，随后 WebUI 会在下次读取时再次请求许可。
 旧版服务覆盖、WebUI 脚本、插件附带 MCP 和前端仍沿用原有信任模式，
 不可与隔离清单混用。只对完全信任的插件使用旧版入口。
+
+### 彩蛋
+
+你要是真的很闲且看到这里了，还有个好玩的东西：[超级单文件版本的·真Codex.cpp](https://github.com/turtlelnc/Codex.cpp/tree/codex/standalone-fix)

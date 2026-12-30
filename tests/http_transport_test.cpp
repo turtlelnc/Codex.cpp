@@ -1,6 +1,7 @@
-#define main codex_program_main
-#include "../codex.cpp"
-#undef main
+#include "src/runtime/http.hpp"
+#include "src/runtime/terminal.hpp"
+#include <iostream>
+#include <stdexcept>
 int main(int argc,char** argv){
   if(argc!=2)return 2;
   const std::string base=argv[1];int failed=0;
@@ -10,8 +11,8 @@ int main(int argc,char** argv){
   auto headers=native_http(base+"/headers","",{},true);
   check(headers.error.empty()&&headers.headers["set-cookie"]=="codex_session=fixture; Secure; HttpOnly","session cookie header captured case insensitively");
   check(native_http(base+"/large-headers","",{},true).error=="HTTP headers exceeded 64 KB","bounded response headers");
-  bool invalid_origin=false;try{TeamConnection::validate_origin("ftp://127.0.0.1");}catch(...){invalid_origin=true;}
-  check(invalid_origin&&TeamConnection::validate_origin("https://team.example.com/")=="https://team.example.com"&&TeamConnection::validate_origin("http://127.0.0.1:8766")=="http://127.0.0.1:8766","team connections accept clean HTTP and HTTPS origins");
+  bool invalid_origin=false;try{native_web::browser_origin("ftp://127.0.0.1");}catch(...){invalid_origin=true;}
+  check(invalid_origin&&native_web::browser_origin("https://team.example.com/")=="https://team.example.com"&&native_web::browser_origin("http://127.0.0.1:8766")=="http://127.0.0.1:8766","team connections accept clean HTTP and HTTPS origins");
   auto bad=native_http(base,"",{"X-Test: x\r\nInjected: value"},true);
   check(!bad.error.empty()&&bad.status==0,"header injection rejected");
   check(!native_http("file:///etc/passwd","",{},true).error.empty(),"non HTTP protocols rejected");

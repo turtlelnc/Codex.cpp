@@ -39,10 +39,20 @@ async function port(){const s=net.createServer();await new Promise(r=>s.listen(0
  await call('send',{text:'bad',design_plan:true,request_id:'bad'},400);
  await call('session',{session_id:null});await call('send',{text:'DESIGN_TEXT',design_mode:true,request_id:'design-two'});
  snap=await wait(async()=>{const s=await call('snapshot');return !s.busy?s:false});assert(!snap.error,JSON.stringify(snap.error));
+ assert(records.some(r=>JSON.stringify(r).includes('Apply the checks relevant')));
  assert(snap.timeline.some(r=>r.name==='design_review'&&String(r.output).includes('skipped')));
  await call('session',{session_id:null});const first=records.length;
  await call('send',{text:'NORMAL_TEXT',request_id:'normal-three'});await wait(async()=>!(await call('snapshot')).busy);
  assert(records.length>first);assert(!JSON.stringify(records[first]).includes('# Design mode'));
+ await call('session',{session_id:null});
+ const group=(await call('preferences')).agent_group;
+ group.tools=['read_file'];
+ await call('preferences_save',{agent_group:group});
+ const before=records.length;
+ await call('send',{text:'BLOCKED_DESIGN',design_mode:true,request_id:'design-blocked'});
+ snap=await wait(async()=>{const s=await call('snapshot');return !s.busy?s:false});
+ assert.match(JSON.stringify(snap),/requires design_review/);
+ assert.equal(records.length,before);
  console.log('PASS native plugin catalog, @ reference context, Design review, read-only Design plan, mode-bound retries and ordinary mode isolation');
  }finally{if(service&&service.exitCode===null){service.kill();await new Promise(r=>service.once('exit',r));}if(model)await new Promise(r=>model.close(r));fs.rmSync(temp,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1});
