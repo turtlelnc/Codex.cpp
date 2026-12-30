@@ -126,7 +126,7 @@ static void plugin_load_reviewed(const fs::path& path,const std::string& fingerp
   // parent snapshot from model file tools and OS-sandboxed child processes.
   if(path.parent_path().parent_path().filename().u8string().rfind("codex-private-",0)==0)process_protected_paths.push_back(fs::canonical(path.parent_path()));
   // Never reopen the mutable source bundle after comparing the user's pin.
-  plugin_load_manifest(manifest);
+  plugin_load_manifest(manifest,plugin_text(report,"review_sha256"));
 }
 static Json creator_scaffold(const fs::path& root,const std::string& path,const std::string& id,const std::string& kind){
   if(!creator_id(id))throw std::runtime_error("Invalid Plugin id");if(kind!="native"&&kind!="web")throw std::runtime_error("Plugin kind must be native or web");
