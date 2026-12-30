@@ -231,7 +231,9 @@ async function port() {
       await send('2', 'Hidden reasoning');
       await wait(async () => (await rpc('preferences')).carry_reasoning === false);
       await send('3', 'Shared with WebUI');
-      await send('7');
+      await send('7', 'Group tools:');
+      await send('7', 'Shared with WebUI');
+      await send('8');
       await send('/', '/settings');
       await send('quit\r');
       stage = 'TUI exit';
@@ -303,7 +305,7 @@ async function port() {
       await send('/settings\r', 'Shared with WebUI');
       await send('3', 'Providers and account');
       await send('\x1b', 'Shared with WebUI');
-      await send('7');
+      await send('8');
       await send('/', '/settings');
       await send('\x7fcredential_check\r');
       stage = 'credential preserved after settings cancel';

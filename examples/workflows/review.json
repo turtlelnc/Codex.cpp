@@ -1,0 +1,28 @@
+[
+  {
+    "id": "analysis",
+    "type": "parallel",
+    "tasks": [
+      {"agent": "helper", "prompt": "列出需求中的边界条件。"},
+      {"agent": "helper", "prompt": "提出验证这些需求的测试用例。"}
+    ]
+  },
+  {
+    "id": "review",
+    "type": "agent",
+    "agent": "helper",
+    "inputs": ["analysis"],
+    "prompt": "审查两份报告。仅返回 JSON 对象，包含布尔字段 approved 和字符串字段 reason。"
+  },
+  {"id": "passed", "type": "condition", "from": "review", "key": "approved", "equals": true},
+  {"id": "pause", "type": "checkpoint", "pause": true},
+  {
+    "id": "revision",
+    "type": "agent",
+    "agent": "helper",
+    "if": {"from": "passed", "equals": false},
+    "inputs": ["analysis", "review"],
+    "prompt": "针对未通过的原因提出改进建议。"
+  },
+  {"id": "report", "type": "join", "inputs": ["analysis", "review", "revision"]}
+]

@@ -633,6 +633,57 @@ const toolLabels = {
   denied: '已拒绝',
   interrupted: '已中断',
 };
+function renderTasks(snap) {
+  const panel = $('task-tree');
+  const tasks = new Map();
+  for (const e of snap.events || []) if (e.type === 'task.state') {
+    const item = {...e.payload};
+    if (item.status==='running') item.inputPreview=item.preview;
+    else item.inputPreview=tasks.get(item.id)?.inputPreview;
+    tasks.set(item.id,item);
+  }
+  const signature=JSON.stringify([snap.busy,[...tasks.values()]]);
+  if(panel.taskKey===signature) return;
+  panel.taskKey=signature;
+  panel.hidden = !tasks.size;
+  if (!tasks.size) { panel.replaceChildren(); return; }
+  const labels = {queued:'排队',running:'执行中',completed:'完成',failed:'失败',cancelled:'取消',skipped:'跳过'};
+  let running = 0, tokens = 0;
+  const rows = el('div');
+  for (const task of tasks.values()) {
+    const total = task.input_tokens + task.output_tokens;
+    tokens += total;
+    const live = ['queued','running'].includes(task.status);
+    if (live && snap.busy) running++;
+    const row = el('div',undefined,'flow-actions');
+    let parent = task.parent, depth = 0;
+    while (parent && depth<8) { depth++; parent=tasks.get(parent)?.parent; }
+    row.style.paddingInlineStart = depth * 14 + 'px';
+    row.append(el('b',task.agent), el('span',live && !snap.busy?'中断':labels[task.status] || task.status),
+               el('small',task.requests+' 次请求 · 约 '+total+' tokens'));
+    if (snap.busy && task.controllable && task.status==='running') {
+      for (const [label,action] of [['暂停交付','pause'],['继续','resume'],['取消','cancel'],['重试','retry']]) {
+        const b=el('button',label);
+        b.type='button';
+        b.onclick=async()=>{
+          if (action==='retry' && !confirm('重新请求会产生额外用量。继续？')) return;
+          try {
+            await rpc('task_control',{task_id:task.id,action,expected_session:snap.session_id});
+            notice(label+'请求已提交。暂停交付不会停止提供商计费。');
+          } catch(e) { notice(e.message); }
+        };
+        row.append(b);
+      }
+    }
+    rows.append(row);
+    if (task.inputPreview || task.preview) {
+      const more=el('details');
+      more.append(el('summary','输入与输出摘要'),el('pre',[task.inputPreview,live?'':task.preview].filter(Boolean).join('\n\n')));
+      rows.append(more);
+    }
+  }
+  panel.replaceChildren(el('summary','任务 '+tasks.size+' · 进行中 '+running+' · 约 '+tokens+' tokens'),rows);
+}
 function toolEventMap(snap) {
   const events = new Map();
   for (const event of snap.events || [])
@@ -1747,6 +1798,7 @@ async function refresh() {
     const historyStatus = $('history-status');
     if (historyStatus) historyStatus.hidden = !snap.history_truncated;
     renderDeviceLogin(snap);
+    renderTasks(snap);
     const composerKey = JSON.stringify([state.project, state.scope, snap.session_id]);
     if (!state.composerKey) $('prompt').value = composerDrafts.get(composerKey) || $('prompt').value;
     state.composerKey = composerKey;
@@ -2397,6 +2449,253 @@ function selectSettings(tab, focus = false) {
   }
   $('preference-status').textContent = '';
 }
+async function editAgents(ticket) {
+  const panel = $('settings-panel-agents');
+  panel.replaceChildren();
+  const [saved, catalog] = await Promise.all([rpc('preferences'), rpc('providers')]);
+  if (ticket !== settingsTicket) return;
+  const group = saved.agent_group;
+  if (!group) {
+    panel.textContent = '当前服务器尚未支持 SubAgent。';
+    return;
+  }
+  const toggle = el('input');
+  toggle.type = 'checkbox';
+  toggle.checked = saved.subagents;
+  const enable = el('label', '启用 SubAgent', 'preference');
+  enable.append(toggle);
+  const form = el('div', undefined, 'agent-editor');
+  function control(parent, label, value, update, choices = null, multiline = false) {
+    const field = el('label', label);
+    const input = el(choices ? 'select' : multiline ? 'textarea' : 'input');
+    if (choices) {
+      for (const [id, title] of choices) input.add(new Option(title, id));
+      if (![...input.options].some(o => o.value === value)) input.add(new Option('已失效 · ' + value, value));
+    }
+    input.value = value;
+    input.oninput = () => update(input.value);
+    field.append(input);
+    parent.append(field);
+    return input;
+  }
+  function toolField(parent, item) {
+    control(parent, '可用工具', (item.tools || []).join(', '), value => {
+      item.tools = value.split(/[,，\s]+/).filter(Boolean);
+    });
+  }
+  function button(title, handler) {
+    const b = el('button', title);
+    b.type = 'button';
+    b.onclick = handler;
+    return b;
+  }
+  const status = el('p', '', 'settings-description');
+  status.setAttribute('role', 'status');
+  const save = button('保存分组', async () => {
+    save.disabled = true;
+    try {
+      if ([...form.querySelectorAll('textarea')].some(input=>!input.reportValidity())) return;
+      await rpc('preferences_save', { subagents: toggle.checked, agent_group: group });
+      status.textContent = '已保存，下次任务生效。';
+    } catch (e) { status.textContent = e.message; }
+    finally { save.disabled = false; }
+  });
+  save.classList.add('primary');
+  let selected = Object.keys(group.workflows || {})[0] || '';
+  const workflows = Object.assign(Object.create(null), group.workflows || {});
+  group.workflows = workflows;
+  function flowEditor() {
+    const area = el('section', undefined, 'flow-editor');
+    form.append(area);
+    area.append(el('h3', '工作流'), el('small', '按顺序执行。拖动节点调整顺序，也可用上下箭头。输入仅引用前面的节点。'));
+    const bar = el('div', undefined, 'flow-actions');
+    const name = el('input');
+    name.placeholder = '工作流名称';
+    name.setAttribute('aria-label', name.placeholder);
+    function addFlow(key, steps) {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(key) || Object.hasOwn(workflows, key) || !Array.isArray(steps)) {
+        status.textContent = '名称须唯一，仅可使用英文字母、数字、下划线或连字符。文件应为 JSON 节点数组。';
+        return;
+      }
+      workflows[key] = steps;
+      selected = key;
+      draw();
+    }
+    const upload = el('input');
+    upload.type = 'file';
+    upload.hidden = true;
+    upload.accept = '.json';
+    upload.onchange = async () => {
+      try {
+        const file = upload.files[0];
+        if (!file) return;
+        if (file.size > 16000) throw Error('文件超过 16000 字节');
+        const data = JSON.parse(await file.text());
+        if (ticket !== settingsTicket) return;
+        if (!Array.isArray(data) || data.some(step=>!step || typeof step.id!=='string' ||
+            typeof step.type!=='string' || (step.inputs && !Array.isArray(step.inputs))))
+          throw Error('每个节点都需要 ID 和类型，inputs 必须是数组');
+        addFlow(name.value.trim() || file.name.replace(/\.json$/i,''), data);
+      } catch (e) { status.textContent = e.message; }
+      upload.value = '';
+    };
+    bar.append(name, button('新建工作流', () => addFlow(name.value.trim(), [])), upload,
+      button('导入 JSON', () => upload.click()));
+    area.append(bar);
+    if (!selected) return;
+    control(area, '当前工作流', selected, v => { selected = v; draw(); },
+      Object.keys(workflows).map(k => [k, k]));
+    const steps = workflows[selected];
+    const direct = group.agents.find(n => n.id === group.root)?.children || [];
+    const choices = direct.map(id => [id, id]);
+    let dragged = null;
+    function move(from, to) {
+      if (from == null || to < 0 || to >= steps.length) return;
+      steps.splice(to, 0, steps.splice(from, 1)[0]);
+      draw();
+    }
+    const types = ['agent','parallel','condition','switch','join','tool','approval','checkpoint','sequence','loop','subworkflow'];
+    function template(type, i) {
+      const agent = direct[0] || '';
+      const from = steps[i - 1]?.id || '';
+      const nested = [{id:'work',type:'agent',agent,prompt:''}];
+      return {
+        agent:{agent,prompt:''}, parallel:{tasks:direct.map(agent => ({agent,prompt:''}))},
+        condition:{from,key:'approved',equals:true}, switch:{from,key:'status',cases:{ok:'pass'},default:'review'},
+        join:{inputs:steps.slice(0,i).map(s=>s.id)},tool:{tool:'read_file',arguments:{path:'README.md'}},
+        approval:{prompt:'确认继续执行？'}, checkpoint:{pause:true}, sequence:{steps:nested},
+        loop:{count:2,steps:nested}, subworkflow:{name:Object.keys(workflows).find(n=>n!==selected)||''}
+      }[type];
+    }
+    steps.forEach((step,i) => {
+      const node = el('article', undefined, 'flow-node');
+      const head = el('div', undefined, 'flow-actions');
+      head.draggable = true;
+      head.ondragstart = e => { dragged = i; e.dataTransfer.setData('text/plain',step.id); };
+      head.ondragend = () => { dragged = null; };
+      node.ondragover = e => e.preventDefault();
+      node.ondrop = e => { e.preventDefault(); move(dragged, i); };
+      head.append(el('strong', (i+1)+' · '+step.type),button('↑',()=>move(i,i-1)),button('↓',()=>move(i,i+1)),
+        button('移除节点',()=>{ steps.splice(i,1); draw(); }));
+      node.append(head);
+      control(node,'节点 ID',step.id, v=>step.id=v);
+      const {type,id,...rest} = step;
+      if (type==='agent') {
+        control(node,'执行智能体',step.agent,v=>step.agent=v,choices);
+        control(node,'任务提示词',step.prompt || '',v=>step.prompt=v,null,true);
+        delete rest.agent;
+        delete rest.prompt;
+      }
+      if (i && ['agent','parallel','join'].includes(type)) {
+        control(node,'连接输入（多个 ID 用空格分隔）',(step.inputs || []).join(' '),
+          v=>step.inputs=v.split(/\s+/).filter(Boolean));
+        delete rest.inputs;
+      }
+      const extra = control(node,type==='agent'?'条件、重试及备用模型（JSON）':'节点配置（JSON）',
+        JSON.stringify(rest,null,2), v=>{
+          try {
+            const value=JSON.parse(v);
+            if (!value || Array.isArray(value) || typeof value!=='object' ||
+                Object.keys(value).some(k=>['id','type','__proto__'].includes(k))) throw Error('请填写配置对象');
+            for(const k of Object.keys(rest)) delete step[k];
+            for(const k of Object.keys(value)) rest[k]=step[k]=value[k];
+            extra.setCustomValidity('');
+          } catch(e) { extra.setCustomValidity(e.message); }
+        },null,true);
+      area.append(node);
+    });
+    const actions = el('div',undefined,'flow-actions');
+    const type = el('select');
+    type.setAttribute('aria-label','节点类型');
+    for (const k of types) type.add(new Option(k,k));
+    actions.append(type,button('添加节点',()=>{
+      let n=steps.length+1;
+      while(steps.some(s=>s.id==='step'+n)) n++;
+      steps.push({id:'step'+n,type:type.value,...template(type.value,steps.length)});
+      draw();
+    }),button('导出 JSON',()=>{
+      const link=el('a');
+      link.href=URL.createObjectURL(new Blob([JSON.stringify(steps,null,2)],{type:'application/json'}));
+      link.download=selected+'.json';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    }),button('删除工作流',()=>{
+      if (!confirm('删除 '+selected+'？保存分组后生效。')) return;
+      delete workflows[selected];
+      selected=Object.keys(workflows)[0] || '';
+      draw();
+    }));
+    area.append(actions,el('small','保存分组后，在对话框确认并发送命令。恢复仅使用本会话最近的安全检查点。'));
+    for(const [label,verb] of [['填写运行命令','run'],['填写恢复命令','resume']]){
+      actions.append(button(label,()=>{
+        $('workspace-settings').close();
+        fillPrompt('/workflow '+verb+' '+selected+(verb==='run'?' ':''));
+      }));
+    }
+  }
+  function draw() {
+    form.replaceChildren();
+    control(form, '主智能体（切换工作流）', group.root, id => { group.root = id; draw(); },
+      group.agents.map(n => [n.id, n.id]));
+    control(form, '全组提示词', group.prompt || '', v => group.prompt = v, null, true);
+    toolField(form, group);
+    control(form,'调度方式',group.schedule || 'auto',v=>group.schedule=v,
+      [['auto','自动'],['serial','串行'],['parallel','并行（仅安全任务）']]);
+    control(form,'每轮子任务输入预算（估算 tokens）',group.input_budget || '1000000',v=>group.input_budget=v);
+    form.append(el('small', '工具名用逗号分隔，* 表示全部，留空禁用。每个智能体只能使用全组允许的工具。委派由下级关系控制。'));
+    const providers = [['current', '当前会话'], ...catalog.providers.filter(p => p.id !== 'cli').map(p => [p.id, p.name])];
+    for (const node of group.agents) {
+      const card = el('details');
+      card.open = node.id === group.root;
+      const summary = el('summary');
+      const describe = () => summary.textContent = (node.id === group.root ? '主 · ' : '') + node.id +
+        ' · ' + (node.model || '当前模型') + (node.children?.length ? ' → ' + node.children.join(', ') : '');
+      describe();
+      card.append(summary);
+      control(card, '提供商', node.provider || 'current', v => node.provider = v, providers);
+      control(card, '模型 ID（当前会话可留空）', node.model || '', v => { node.model = v; describe(); });
+      control(card, '自定义工具名（自动加 agent_ 前缀，留空使用 subagent）', node.tool || '', v => node.tool = v);
+      control(card, '角色与要求（留空由上级分工）', node.prompt || '', v => node.prompt = v, null, true);
+      toolField(card, node);
+      card.append(el('strong', '可委派的下级'));
+      for (const other of group.agents.filter(n => n !== node)) {
+        const option = el('label', other.id, 'agent-child');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = node.children?.includes(other.id);
+        box.onchange = () => {
+          node.children = (node.children || []).filter(id => id !== other.id);
+          if (box.checked) node.children.push(other.id);
+          describe();
+        };
+        option.prepend(box);
+        card.append(option);
+      }
+      if (node.id !== group.root) card.append(button('移除智能体', () => {
+        group.agents = group.agents.filter(n => n !== node);
+        for (const n of group.agents) n.children = (n.children || []).filter(id => id !== node.id);
+        draw();
+      }));
+      form.append(card);
+    }
+    const id = control(form, '新智能体 ID', '', () => {});
+    form.append(button('添加智能体', () => {
+      const name = id.value.trim();
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name) || group.agents.some(n => n.id === name)) {
+        status.textContent = '请填写唯一 ID，使用英文字母、数字、下划线或连字符。';
+        return;
+      }
+      group.agents.push({ id: name, provider: 'current', model: '', prompt: '', tools: [], children: [] });
+      draw();
+      form.querySelector('details:last-of-type').open = true;
+      status.textContent = '请在上级智能体中勾选新增成员，或将它设为主智能体。';
+    }));
+    flowEditor();
+  }
+  draw();
+  panel.append(enable, el('p', '主模型负责分工与审查。委派会将任务发送给指定提供商，并使用额外额度。', 'settings-description'), form, save, status);
+}
+
 async function showSettings(tab = 'general', focus = false) {
   if (!$('workspace-settings').open) $('workspace-settings').showModal();
   selectSettings(tab, focus);
@@ -2404,6 +2703,7 @@ async function showSettings(tab = 'general', focus = false) {
   try {
     await loadPreferences();
     if (ticket !== settingsTicket || !$('workspace-settings').open) return;
+    if (tab === 'agents') await editAgents(ticket);
     if (tab === 'providers') await fillProviders();
     if (tab === 'team') await openTeam();
     if (tab === 'plugins') await openPluginSettings(ticket);

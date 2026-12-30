@@ -1,0 +1,295 @@
+// Two API dialects and three agents, with no external model or credentials.
+const {spawn} = require('node:child_process');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const http = require('node:http');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-group-'));
+fs.writeFileSync(path.join(root,'AGENTS.md'),'WORKSPACE_FIXTURE_RULE');
+const calls = [];
+let active=0,peak=0,retries=0,hold=false;
+const delegate = (id, agent) => ({
+  type: 'function_call', name: 'subagent', call_id: id,
+  arguments: JSON.stringify({agent, task:'task for '+agent})
+});
+const provider = http.createServer(async (req,res) => {
+  let data='';
+  for await(const chunk of req) data+=chunk;
+  const body=JSON.parse(data);
+  calls.push({body,url:req.url,key:req.headers.authorization});
+  res.setHeader('Content-Type','application/json');
+  if(body.model==='left' && body.input[0].content.includes('retry-test') && retries++===0){
+    res.writeHead(400); res.end('{}'); return;
+  }
+  if (body.model==='left'||body.model==='right') {
+    while(hold) await new Promise(r=>setTimeout(r,15));
+    peak=Math.max(peak,++active);
+    await new Promise(r=>setTimeout(r,body.model==='left'?160:90));
+    --active;
+  }
+  if(body.tools?.some(t=>t.name==='read_file') && ['left','right'].includes(body.model)
+     && body.input.at(-1).role==='user'){
+    res.end(JSON.stringify({output:[{type:'function_call',name:'read_file',
+      call_id:'read-'+body.model,arguments:JSON.stringify({path:'fixture.txt'})}]}));
+    return;
+  }
+  if(body.messages) {
+    const call={name:'agent_proof',call_id:'nested',arguments:JSON.stringify({task:'verify'})};
+    const message=body.messages.at(-1).role==='tool'
+      ? {content:'reviewed worker'}
+      : {reasoning_content:'preserve',content:null,tool_calls:[{type:'function',id:call.call_id,
+          function:{name:call.name,arguments:call.arguments}}]};
+    res.end(JSON.stringify({choices:[{message}]}));
+  } else {
+    const output=body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent')
+      ? [delegate('call-'+calls.length,'reviewer')]
+      : [{type:'message',role:'assistant',content:[{type:'output_text',text:body.model==='left'?'{"approved":true}':'done '+body.model}]}];
+    if(body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent_batch')){
+      output[0]={type:'function_call',name:'subagent_batch',call_id:'fan',arguments:JSON.stringify({
+        tasks:['left','right'].map(agent=>({agent,task:'inspect'}))
+      })};
+    }
+    res.end(JSON.stringify({output}));
+  }
+});
+const listen = server => new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve(server.address().port)));
+let service,browser;
+async function wait(fn) {
+  for(let i=0;i<300;++i){
+    if(await fn())return;
+    await new Promise(r=>setTimeout(r,50));
+  }
+  throw Error('Timed out waiting for WebUI');
+}
+(async()=>{
+  const base='http://127.0.0.1:'+await listen(provider);
+  const probe=http.createServer();
+  const port=await listen(probe);
+  await new Promise(r=>probe.close(r));
+  const origin='http://127.0.0.1:'+port;
+  service=spawn(path.resolve(process.argv[2]),['web','--port',String(port),'--root',root],{
+    env:{...process.env,CODEX_CPP_HOME:path.join(root,'profile'),NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1'}
+  });
+  let headers;
+  await wait(async()=>{
+    const response=await fetch(origin+'/api/me').catch(()=>null);
+    if(!response)return false;
+    headers={'Content-Type':'application/json',Origin:origin,'X-Codex-Protocol':'1',
+      Cookie:response.headers.get('set-cookie').split(';')[0],'X-CSRF-Token':(await response.json()).csrf};
+    return true;
+  });
+  async function rpc(op,params={},expected=200) {
+    const response=await fetch(origin+'/api/rpc',{method:'POST',headers,body:JSON.stringify({op,...params})});
+    const data=await response.json();
+    assert.equal(response.status,expected,JSON.stringify(data));
+    return data.result;
+  }
+  const initial=await rpc('preferences');
+  assert.equal(initial.subagents,true);
+  const first=await rpc('provider_save',{name:'first',base_url:base+'/v1',models:['lead'],api:'responses',key:'primary'});
+  const second=await rpc('provider_save',{name:'second',base_url:base+'/v1',models:['review'],api:'chat',key:'secondary'});
+  await rpc('provider_use',{id:first.id});
+  const group={root:'lead',prompt:'shared rules',tools:['read_file'],agents:[
+    {id:'lead',model:'lead',provider:first.id,tools:['*'],children:['reviewer']},
+    {id:'reviewer',model:'review',provider:second.id,prompt:'check work',tools:['read_file'],children:['worker']},
+    {id:'worker',tool:'proof',provider:'current',model:'worker',tools:[],children:[]}
+  ]};
+  group.agents[2].children=['lead'];
+  await rpc('preferences_save',{agent_group:group},400);
+  assert.deepEqual(await rpc('preferences'),initial);
+  group.agents[2].children=[];
+  await rpc('preferences_save',{agent_group:group});
+  async function send(text){
+    await rpc('send',{text,request_id:text.replace(/[^a-z]/g,'-')});
+    await wait(async()=>{
+      const snap=await rpc('snapshot');
+      if(snap.busy)return false;
+      assert.equal(snap.error,'');
+      return true;
+    });
+  }
+  for(const turn of ['first','second']){
+    const start=calls.length;
+    await send(turn);
+    const batch=calls.slice(start);
+    assert.deepEqual(batch.map(c=>c.body.model),['lead','review','worker','review','lead']);
+    assert.deepEqual(batch.map(c=>c.key),['Bearer primary','Bearer secondary','Bearer primary','Bearer secondary','Bearer primary']);
+    assert.deepEqual(batch[0].body.tools.map(t=>t.name),['read_file','subagent']);
+    assert.equal(batch[0].url,'/v1/responses');
+    assert.equal(batch[1].url,'/v1/chat/completions');
+    assert.deepEqual(batch[1].body.tools.map(t=>t.function.name),['read_file','agent_proof']);
+    assert.match(batch[1].body.messages[1].content,/WORKSPACE_FIXTURE_RULE/);
+    assert.doesNotMatch(JSON.stringify(batch[2].body.input),/WORKSPACE_FIXTURE_RULE/);
+    assert.match(batch[1].body.messages[0].content,/shared rules[\s\S]*check work/);
+    assert.equal(batch[2].body.tools,undefined);
+    assert.equal(batch[2].body.tool_choice,undefined);
+    assert.equal(batch[2].body.input.length,1);
+    const history=batch[3].body.messages;
+    assert.equal(history.at(-2).reasoning_content,'preserve');
+    assert.equal(history.at(-2).tool_calls[0].id,history.at(-1).tool_call_id);
+    const input=batch[4].body.input;
+    assert.equal(input.at(-1).call_id,input.at(-2).call_id);
+    assert.match(input.at(-1).output,/reviewed worker/);
+    assert.equal(input.filter(i=>i.type==='function_call_output').length,turn==='first'?1:2);
+  }
+  const fan={root:'lead',agents:[{id:'lead',provider:first.id,model:'lead',children:['left','right'],tools:[]},
+    ...['left','right'].map(id=>({id,model:id,tools:[],children:[]}))]};
+  await rpc('preferences_save',{agent_group:fan});
+  await send('fanout');
+  assert.equal(peak,2);
+  const outputs=JSON.parse(calls.at(-1).body.input.at(-1).output);
+  assert.deepEqual(outputs.map(o=>o.agent),['left','right']);
+  const events=(await rpc('snapshot')).events.filter(e=>e.type==='task.state'&&e.payload.status==='completed');
+  assert(events.some(e=>e.payload.agent==='left'&&e.payload.requests===1));
+  hold=true;
+  await rpc('send',{text:'controls',request_id:'controls'});
+  let snapshot, running;
+  await wait(async()=>{
+    snapshot=await rpc('snapshot');
+    running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
+    return running.length===2;
+  });
+  const control=(agent,action,session=snapshot.session_id,status=200)=>rpc('task_control',{
+    action,task_id:running.find(t=>t.agent===agent).id,expected_session:session
+  },status);
+  await control('left','cancel','wrong',400);
+  await control('left','pause');
+  await control('right','cancel');
+  await control('right','resume',snapshot.session_id,400);
+  hold=false;
+  await wait(async()=> (await rpc('snapshot')).events.some(e=>e.type==='task.state'&&e.payload.status==='cancelled'));
+  assert.equal((await rpc('snapshot')).busy,true);
+  await control('left','resume');
+  await wait(async()=> !(await rpc('snapshot')).busy);
+  const reports=JSON.parse(calls.at(-1).body.input.at(-1).output);
+  assert.deepEqual(reports.map(r=>r.exit_code),[0,125]);
+  await control('left','retry',snapshot.session_id,400);
+  hold=true;
+  const retryStart=calls.length;
+  await rpc('send',{text:'retry once',request_id:'retry-once'});
+  await wait(async()=>{
+    snapshot=await rpc('snapshot');
+    running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
+    return running.length===2;
+  });
+  await control('left','retry');
+  await control('left','retry',snapshot.session_id,400);
+  hold=false;
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  assert.equal(calls.slice(retryStart).filter(c=>c.body.model==='left').length,2);
+  fs.writeFileSync(path.join(root,'fixture.txt'),'READ_ONLY_FIXTURE');
+  for(const n of fan.agents.slice(1)) n.tools=['read_file'];
+  await rpc('preferences_save',{agent_group:fan});
+  peak=0;
+  const readStart=calls.length;
+  await send('readbatch');
+  assert.equal(peak,2);
+  const reads=calls.slice(readStart).filter(c=>c.body.input.at(-1).type==='function_call_output' && c.body.model!=='lead');
+  assert.equal(reads.length,2);
+  for(const {body} of reads){
+    assert.equal(body.input.at(-1).call_id,'read-'+body.model);
+    assert.match(body.input.at(-1).output,/READ_ONLY_FIXTURE/);
+  }
+  fan.schedule='serial';
+  fan.workflows={series:[{id:'pair',type:'parallel',tasks:['left','right'].map(agent=>({agent,prompt:'inspect'}))}]};
+  await rpc('preferences_save',{agent_group:fan});
+  peak=0;
+  await send('/workflow run series sample');
+  assert.equal(peak,1);
+  for(const n of fan.agents.slice(1)) n.tools=[];
+  fan.schedule='auto';
+  const flow=[
+    {id:'check',type:'agent',agent:'left',prompt:'retry-test',retry:1},
+    {id:'ok',type:'condition',from:'check',key:'approved',equals:true},
+    {id:'skip',type:'agent',agent:'left',if:{from:'ok',equals:false}},
+    {id:'pause',type:'checkpoint',pause:true},
+    {id:'report',type:'agent',agent:'right',inputs:['check'],if:{from:'ok',equals:true}},
+    {id:'final',type:'join',inputs:['check','report']}
+  ];
+  fan.workflows={audit:[{id:'cycle',type:'subworkflow',name:'audit'}]};
+  await rpc('preferences_save',{agent_group:fan},400);
+  fan.workflows.audit=flow;
+  await rpc('preferences_save',{agent_group:fan});
+  const begin=calls.length;
+  await send('/workflow run audit sample');
+  assert.equal(retries,2);
+  assert.equal(calls.length,begin+2);
+  await rpc('preferences_save',{agent_group:{...fan,prompt:'changed instructions'}});
+  await rpc('send',{text:'/workflow resume audit',request_id:'changed'});
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  assert.match((await rpc('snapshot')).error,/No safe checkpoint/);
+  assert.equal(calls.length,begin+2);
+  await rpc('preferences_save',{agent_group:fan});
+  await send('/workflow resume audit');
+  assert.equal(calls.length,begin+3);
+  assert.equal(calls.at(-1).body.model,'right');
+  assert.match(calls.at(-1).body.input[0].content,/approved/);
+  const extra=[
+    {id:'seq',type:'sequence',steps:[{id:'a',type:'agent',agent:'left'}]},
+    {id:'route',type:'switch',from:'seq',key:'approved',cases:{true:'accept'},default:'reject'},
+    {id:'twice',type:'loop',count:2,steps:[{id:'b',type:'agent',agent:'right'}]}
+  ];
+  fan.workflows={extra,wrapped:[{id:'call',type:'subworkflow',name:'extra'}]};
+  await rpc('preferences_save',{agent_group:fan});
+  const from=calls.length;
+  await send('/workflow run wrapped hello');
+  assert.deepEqual(calls.slice(from).map(c=>c.body.model),['left','right','right']);
+  const review=JSON.parse(fs.readFileSync(path.join(__dirname,'../examples/workflows/review.json'),'utf8'));
+  const example=structuredClone(initial.agent_group);
+  example.agents.find(n=>n.id==='helper').model='left';
+  example.workflows={review};
+  await rpc('preferences_save',{agent_group:example});
+  const startExample=calls.length;
+  await send('/workflow run review sample');
+  await send('/workflow resume review');
+  assert.equal(calls.length-startExample,3);
+  assert((await rpc('snapshot')).events.some(e=>e.type==='task.state'&&e.payload.status==='skipped'));
+  // Stop during a write approval. No automatic replay of an ambiguous mutation.
+  const writer=structuredClone(fan);
+  writer.agents[0].tools=['write_file'];
+  writer.workflows={write:[{id:'save',type:'tool',tool:'write_file',
+    arguments:{path:'should-not-exist.txt',content:'interrupted'}}]};
+  await rpc('preferences_save',{agent_group:writer});
+  await rpc('send',{text:'/workflow run write',request_id:'write-start'});
+  await wait(async()=>!!(await rpc('snapshot')).pending?.call_id);
+  await rpc('stop');
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  await rpc('send',{text:'/workflow resume write',request_id:'write-resume'});
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  assert.match((await rpc('snapshot')).error,/No safe checkpoint/);
+  assert(!fs.existsSync(path.join(root,'should-not-exist.txt')));
+  await rpc('preferences_save',{agent_group:group});
+  if(process.argv.includes('--browser')){
+    browser=await require('playwright').chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
+    const page=await browser.newPage();
+    await page.goto(origin);
+    await page.locator('#settings-button').click();
+    await page.locator('#settings-agents').click();
+    const panel=page.locator('#settings-panel-agents');
+    await panel.getByRole('button',{name:'保存分组',exact:true}).waitFor();
+    assert.equal(await panel.locator('details').count(),3);
+    await panel.getByPlaceholder('工作流名称').fill('quick');
+    await panel.getByText('新建工作流').click();
+    await panel.getByText('添加节点').click();
+    await panel.getByLabel('任务提示词').fill('inspect');
+    await panel.getByRole('button',{name:'保存分组',exact:true}).click();
+    await panel.getByText('已保存，下次任务生效。').waitFor();
+    assert.equal((await rpc('preferences')).agent_group.workflows.quick[0].prompt,'inspect');
+    await panel.getByText('填写运行命令').click();
+    assert.equal(await page.locator('#prompt').inputValue(),'/workflow run quick ');
+    await page.locator('#settings-button').click();
+    await page.locator('#settings-agents').click();
+    await panel.locator('input[type=checkbox]').first().uncheck();
+    await panel.getByRole('button',{name:'保存分组',exact:true}).click();
+    await panel.getByText('已保存，下次任务生效。').waitFor();
+  }else await rpc('preferences_save',{subagents:false});
+  assert.equal((await rpc('preferences')).subagents,false);
+  await send('disabled');
+  assert(!calls.at(-1).body.tools.some(t=>t.name==='subagent'));
+  console.log('PASS agent isolation, concurrent reads, serialized execution, controls, typed workflows and safe resume');
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
+  hold=false;
+  if(browser)await browser.close();
+  service?.kill();
+  provider.close();
+  fs.rmSync(root,{recursive:true,force:true});
+});

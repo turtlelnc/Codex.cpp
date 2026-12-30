@@ -626,3 +626,28 @@ dialog pre { max-height: 38vh; overflow: auto; background: var(--bg); padding: 1
 #design-mode { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 4px 9px; color:var(--accent); font-size:12px; }
 #design-exit { border:0; background:transparent; font-size:12px; padding:3px 6px; color:var(--muted); }
 #slash-menu { max-height:min(300px,55dvh); overscroll-behavior:contain; }
+
+.agent-editor, .agent-editor details[open] { display:grid; gap:12px; min-width:0; margin:12px 0; }
+.agent-editor details { border:1px solid var(--line); padding:12px; border-radius:var(--radius); min-width:0; }
+.agent-editor summary { cursor:pointer; overflow-wrap:anywhere; font-weight:600; }
+.agent-editor label { display:grid; gap:6px; font-size:13px; min-width:0; }
+.agent-editor label.agent-child { display:flex; align-items:center; overflow-wrap:anywhere; }
+.agent-editor input:not([type=checkbox]), .agent-editor select, .agent-editor textarea {
+  width:100%; min-width:0; padding:8px; font:inherit; color:inherit; background:transparent;
+  border:1px solid var(--line); border-radius:6px;
+}
+.agent-editor textarea { min-height:70px; resize:vertical; }
+.agent-editor small { color:var(--muted); }
+.flow-editor,.flow-node { display:grid; gap:10px; min-width:0; }
+.flow-editor { border-top:1px solid var(--line); padding-top:12px; }
+.flow-editor h3 { margin:0; }
+.flow-node { padding:12px; border:1px solid var(--line); border-radius:10px; }
+.flow-node + .flow-node::before { content:"↓"; margin:-23px auto 0; background:var(--bg); }
+.flow-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; overflow-wrap:anywhere; }
+.flow-actions > :first-child { flex:1 1 112px; }
+.flow-actions[draggable] { cursor:grab; }
+.flow-node textarea:invalid { border-color:#b74141; }
+#task-tree { margin:8px auto; width:min(100%,var(--col)); max-height:25vh; overflow:auto; font-size:13px; }
+#task-tree summary { cursor:pointer; color:var(--muted); }
+#task-tree .flow-actions { padding:6px 0; border-bottom:1px solid var(--line); }
+#task-tree pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }

@@ -1,5 +1,6 @@
 #pragma once
 #include "loader.h"
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <unordered_map>

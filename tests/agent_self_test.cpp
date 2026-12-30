@@ -1,11 +1,91 @@
 // Core checks; build with the CMake codex-self-test target (links libgit2).
-#define main codex_runtime_main
-#include "../codex.cpp"
-#undef main
+#include "../codex_runtime.inc"
 
 static bool self_test(const fs::path& root){int failed = 0;std::error_code root_ec;fs::create_directories(root,root_ec);
 auto check =[&](bool ok,const char* what){std::cout <<(ok ? "PASS " : "FAIL ")<< what << '\n';if(!ok)++failed; };
+{
+  check(contains_plain_escape("x\033", 2), "Plain Esc interrupts a command");
+  check(!contains_plain_escape("\033[A\033OP", 6), "CSI and SS3 keys do not interrupt");
+  int polls = 0;
+  busy_input = [&](const char*, size_t) { ++polls; return true; };
+  check(!ProcessInterruptMonitor(false).requested() && polls == 0, "Unwatched command leaves input alone");
+  check(ProcessInterruptMonitor(true).requested() && polls == 1, "TUI can cancel a watched command");
+  busy_input = {};
+#if !defined(_WIN32)
+  termios before{}, during{}, after{};
+  if (tcgetattr(STDIN_FILENO, &before) == 0) {
+    struct Cancel {};
+    busy_input = [](const char*, size_t) -> bool { throw Cancel{}; };
+    bool cancelled = false;
+    try {
+      ProcessInterruptMonitor monitor(true);
+      check(tcgetattr(STDIN_FILENO, &during) == 0 && !(during.c_lflag & (ICANON | ECHO)),
+            "Esc monitoring disables canonical input and echo");
+      monitor.requested();
+    } catch (const Cancel&) {
+      cancelled = true;
+    }
+    busy_input = {};
+    check(cancelled && tcgetattr(STDIN_FILENO, &after) == 0 &&
+          before.c_lflag == after.c_lflag && before.c_iflag == after.c_iflag &&
+          before.c_cc[VMIN] == after.c_cc[VMIN] && before.c_cc[VTIME] == after.c_cc[VTIME],
+          "Callback exception restores terminal settings");
+  }
+#endif
+}
 #include "settings_checks.inc"
+{
+  Session active, replay;
+  active.store = replay.store = std::make_shared<MemorySessionStore>();
+  std::string error;
+  std::vector<std::string> events;
+  active.events.listeners.emplace_back([&](const std::string &line){ events.push_back(*json_string_field(line,"type")); });
+  check(init_session(active,root,false,{},error),"Open memory journal");
+  {
+    ManagedTurn turn(active,"hello","read-only",false);
+    turn.delta("model.delta","world");
+    turn.complete("world");
+  }
+  check(events==std::vector<std::string>{"session.started","turn.started","model.delta","turn.completed"},
+        "Managed executor lifecycle");
+  check(active.items.size()==2 && active.checkpoint_items(active.items) &&
+        init_session(replay,root,false,active.id,error) && replay.items==active.items &&
+        replay.pending_turn().first.empty() && replay.transcript==active.transcript &&
+        !fs::exists(active.events_path),"Memory journal replay and isolation");
+}
+{
+  Session history;
+  const std::string image = "data:image/png;base64,AAAA";
+  append_tool_images(history.items, {"preview_screenshot", "shot", "{}"}, {0, "ok", {image}});
+  const auto responses = responses_history(history);
+  const auto chat = chat_history(history, "inspect");
+  check(responses.size() == 1 && responses.front().find(image) != std::string::npos &&
+        responses.front().find("codex_tool_image") == std::string::npos &&
+        responses.front().find("input_image") != std::string::npos && chat.size() == 2 &&
+        chat.back().find(image) != std::string::npos && chat.back().find("image_url") != std::string::npos,
+        "Tool images reach both wire formats without internal markers");
+  ToolRouter router;
+  Options options;
+  options.no_tools = true;
+  std::optional<TuiRenderer> ui;
+  agent_group::Workflow workflow(ApiClient{}, router, history, options, ui);
+  const auto node = parse_json(R"({"provider":"codex","model":"fixture"})");
+  for (bool wait : {false, true}) {
+    options.wait_quota = wait;
+    check(workflow.client(*node).wait_quota == wait, "Explicit Codex agent honors quota wait policy");
+  }
+}
+{
+  Session history;
+  const std::string call = R"({"type":"function_call","name":"read","call_id":"x","arguments":"{}"})";
+  const std::string output = R"({"type":"function_call_output","call_id":"x","output":"done"})";
+  history.items = {output, call, output, call};
+  const auto original = history.items;
+  auto wire = paired_items(history);
+  check(wire.size() == 4 && wire.front().find("read") != std::string::npos &&
+        wire[2].find("call_2_1") != std::string::npos && wire[3].find("call_2_1") != std::string::npos &&
+        history.items == original, "Drop orphan results, disambiguate reused IDs and close incomplete calls on wire only");
+}
 #include "plugin_permissions_checks.inc"
 #include "compaction_history_checks.inc"
 {
@@ -252,6 +332,20 @@ int main(int argc,char** argv){
   if(argc>1&&std::string(argv[1])=="--portable-download-check")return portable_download_check(argc,argv);
   if(argc==3 && std::string(argv[1])=="--creator-process-checks")return creator_process_checks(fs::u8path(argv[2]));
   if(argc>1 && (std::string(argv[1])=="--native-agent-git" || std::string(argv[1])=="--native-git-command" || std::string(argv[1])=="--native-child"))return codex_runtime_main(argc,argv);
-  const fs::path root=argc>1?fs::path(argv[1]):fs::temp_directory_path()/"codex-cpp-selftest";
-  return self_test(root)?0:1;
+  if (argc > 1)
+    return self_test(fs::path(argv[1])) ? 0 : 1;
+
+  // Settings, provider registries and journal tests persist data across calls.
+  const auto root = fs::temp_directory_path() / random_id("codex-cpp-selftest");
+  if (!fs::create_directory(root))
+    return 1;
+  if (!self_test(root)) {
+    std::cerr << "Self-test files retained at " << root << '\n';
+    return 1;
+  }
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  if (ec)
+    std::cerr << "Cannot remove temporary test files at " << root << '\n';
+  return 0;
 }

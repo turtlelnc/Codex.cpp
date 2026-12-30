@@ -30,6 +30,11 @@ static int tool(void*, const char*, size_t, const PluginCallV1* call) {
 // A transparent middleware: keeps the builtin driver, including approvals,
 // streaming, persistence, cancellation and task limits.
 static int turn(void*, const char* input, size_t length, const PluginCallV1* call) {
+  if (std::string(input, length).find("\"prompt\":\"host_managed_demo\"") != std::string::npos) {
+    call->emit(call->emit_context, "text", "Managed", 7);
+    result(call, R"({"answer":"Managed reply"})");
+    return 0;
+  }
   return call->next(call->next_context, input, length, call->emit, call->emit_context);
 }
 extern "C" PLUGIN_EXPORT int codex_plugin_init_v1(const PluginHostV1* host, PluginModuleV1* out) {
