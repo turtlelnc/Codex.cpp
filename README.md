@@ -12,10 +12,10 @@
 
 ## 编译
 
-### Linux 本地 Make 构建
+### 本地 Make 构建
 
-在 Linux 上可使用 GNU Make、支持 C++17 的 C/C++ 编译器、Python 3.10+ 和
-`pkg-config` 直接构建。先安装 libgit2、libcurl（7.85+）和 OpenSSL 开发包。
+使用 GNU Make、支持 C++17 的 C/C++ 编译器、Python 3.10+ 和
+`pkg-config` 直接构建。先安装 libgit2 和 libcurl（7.85+）开发包。Linux 与 macOS 还需要 OpenSSL。
 Debian/Ubuntu 上所需的基本开发包是：
 
 ```sh
@@ -31,7 +31,7 @@ sudo apt-get install build-essential python3 pkg-config libgit2-dev libcurl4-ope
 libgit2 1.8.4 及 curl 8.23.0 源码。
 
 默认配置为 `--release`。可选择 `--debug`，或加上 `--sqlite`（需 SQLite 3.31+
-开发包）和 `--static`（需所有依赖及传递依赖的静态库）。各组合独立增量构建，
+开发包）。Linux 的 `--static` 需要所有直接和传递依赖的静态库。各组合独立增量构建，
 例如 `--debug --sqlite` 的产物为 `build-native/debug-sqlite/codex-cpp`。
 `--test` 需 Node.js 并运行核心、运行时、CLI 和 HTTP 传输测试。
 `--minimal --test` 仅运行帮助与许可证的快速检查，包含同样的程序功能。
@@ -39,7 +39,38 @@ libgit2 1.8.4 及 curl 8.23.0 源码。
 如需嵌入已有的 Linux bubblewrap 可执行文件，同时设置 `BWRAP` 和 `BWRAP_LICENSE`
 为该程序及其许可证的本地路径。
 
-此构建方式的验证范围为 Linux。发布包、macOS、Windows 和 Termux 的构建见下节。
+macOS 使用 Homebrew 的 GNU Make 和开发库：
+
+```sh
+brew install make pkgconf libgit2 curl openssl@3 sqlite
+export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig"
+MAKE=gmake ./build.sh --release --offline --jobs 2
+./build-native/macos/release/codex-cpp --help
+```
+
+Windows x64 使用 MSYS2 UCRT64。先在 UCRT64 终端安装开发工具与库：
+
+```sh
+pacman -S --needed make mingw-w64-ucrt-x86_64-{gcc,pkgconf,libgit2,curl,python,sqlite3}
+```
+
+然后从 PowerShell 7 构建。MSYS2 装在其他目录时传入 `-Msys2Root`。
+`-Sqlite`、`-Debug`、`-Minimal`、`-Test` 和 `-Clean` 对应同名的 shell 选项。
+
+```powershell
+.\build.ps1 -Release -Offline -Jobs 2
+```
+
+产物为 `build-native/windows/release/codex-cpp.exe`。从 UCRT64 终端启动它，
+以便加载 MSYS2 的动态库。完整测试需要 Node.js。
+
+iSH 的 32 位 Alpine 环境可用下列维护工具和系统库构建。CI 使用 x86 Alpine
+容器检查构建和命令行启动，实际 iSH 设备上的运行还需验证。
+
+```sh
+apk add g++ make pkgconf python3 libgit2-dev curl-dev openssl-dev
+./build.sh --debug --minimal --offline --jobs 1 --test
+```
 
 ### CMake 构建
 

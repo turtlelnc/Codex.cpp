@@ -8,6 +8,9 @@ MINIMAL ?= 0
 PYTHON ?= python3
 NODE ?= node
 PKG_CONFIG ?= pkg-config
+system := $(shell uname -s)
+executable_suffix :=
+platform_libs := -ldl -lm
 
 ifeq ($(CONFIG),release)
 config_flags := -O2 -DNDEBUG
@@ -19,16 +22,32 @@ endif
 
 $(foreach option,STATIC SQLITE MINIMAL,$(if $(filter 0 1,$($(option))),,$(error $(option) must be 0 or 1)))
 
-override output := build-native/$(CONFIG)$(if $(filter 1,$(STATIC)),-static)$(if $(filter 1,$(SQLITE)),-sqlite)$(if $(filter 1,$(MINIMAL)),-minimal)
+override platform_output :=
+ifneq ($(filter MINGW% MSYS% UCRT%,$(system)),)
+executable_suffix := .exe
+override platform_output := windows/
+platform_libs := -lws2_32 -lbcrypt -ladvapi32 -lshell32
+else ifeq ($(system),Darwin)
+override platform_output := macos/
+platform_libs :=
+endif
+
+override output := build-native/$(platform_output)$(CONFIG)$(if $(filter 1,$(STATIC)),-static)$(if $(filter 1,$(SQLITE)),-sqlite)$(if $(filter 1,$(MINIMAL)),-minimal)
 objects := $(output)/obj
 generated := $(output)/generated
 
-packages := libgit2 libcurl >= 7.85 libcrypto
+packages := libgit2 libcurl >= 7.85
+ifeq ($(executable_suffix),)
+packages += libcrypto
+endif
 ifeq ($(SQLITE),1)
 packages += sqlite3 >= 3.31
 sqlite_flags := -DCODEX_SQLITE=1
 endif
 ifeq ($(STATIC),1)
+ifneq ($(system),Linux)
+$(error STATIC=1 is only supported on Linux)
+endif
 static_pkg_flag := --static
 static_link_flag := -static
 endif
@@ -55,7 +74,12 @@ quickjs_sources := $(addprefix miniweb/third_party/quickjs/,quickjs.c dtoa.c lib
 core_objects := $(addprefix $(objects)/,$(core_sources:.cpp=.o))
 http_objects := $(addprefix $(objects)/,$(http_sources:.cpp=.o))
 miniweb_objects := $(addprefix $(objects)/,$(miniweb_sources:.cpp=.o) $(quickjs_sources:.c=.o))
-runtime_objects := $(core_objects) $(http_objects) $(miniweb_objects) $(objects)/generated/resources.o $(objects)/generated/prelude.o
+runtime_objects := $(core_objects) $(http_objects) $(miniweb_objects) $(objects)/minigit/repository.o $(objects)/generated/resources.o $(objects)/generated/prelude.o
+
+application := $(output)/codex-cpp$(executable_suffix)
+core_test := $(output)/codex-core-test$(executable_suffix)
+self_test := $(output)/codex-self-test$(executable_suffix)
+transport_test := $(output)/codex-transport-test$(executable_suffix)
 
 generator := scripts/generate-native-resources.py
 empty :=
@@ -68,7 +92,7 @@ resource_inputs := $(wildcard web/*.html web/*.js web/*.css web/vendor/*.js web/
 shell_quote = '$(subst ','"'"',$(1))'
 
 .PHONY: all test clean check-deps FORCE
-all: $(output)/codex-cpp
+all: $(application)
 
 check-deps:
 ifeq ($(dependency_probe),1)
@@ -103,32 +127,35 @@ $(objects)/generated/%.o: $(generated)/%.cpp Makefile $(output)/build-flags | ch
 	@mkdir -p "$(@D)"
 	$(CXX) $(CPPFLAGS) $(common_cppflags) $(common_cxxflags) $(CXXFLAGS) -MMD -MP -c "$<" -o "$@"
 
-$(output)/codex-cpp: $(objects)/codex.o $(runtime_objects)
-	$(CXX) $(LDFLAGS) $(static_link_flag) -pthread -o "$@" $^ $(DEPS_LIBS) $(LDLIBS) -ldl -lm
+$(application): $(objects)/codex.o $(runtime_objects)
+	$(CXX) $(LDFLAGS) $(static_link_flag) -pthread -o "$@" $^ $(DEPS_LIBS) $(LDLIBS) $(platform_libs)
 
 ifeq ($(MINIMAL),1)
 test: all
-	"$(output)/codex-cpp" --help >/dev/null
-	"$(output)/codex-cpp" --licenses >/dev/null
+	"$(application)" --help >/dev/null
+	"$(application)" --licenses >/dev/null
 else
-$(output)/codex-core-test: $(objects)/tests/core_test.o $(core_objects)
+$(core_test): $(objects)/tests/core_test.o $(core_objects)
 	$(CXX) $(LDFLAGS) $(static_link_flag) -pthread -o "$@" $^ $(LDLIBS)
 
-$(output)/codex-self-test: $(objects)/tests/agent_self_test.o $(runtime_objects)
-	$(CXX) $(LDFLAGS) $(static_link_flag) -pthread -o "$@" $^ $(DEPS_LIBS) $(LDLIBS) -ldl -lm
+$(self_test): $(objects)/tests/agent_self_test.o $(runtime_objects)
+	$(CXX) $(LDFLAGS) $(static_link_flag) -pthread -o "$@" $^ $(DEPS_LIBS) $(LDLIBS) $(platform_libs)
 
-$(output)/codex-transport-test: $(objects)/tests/http_transport_test.o $(core_objects) $(http_objects)
-	$(CXX) $(LDFLAGS) $(static_link_flag) -pthread -o "$@" $^ $(DEPS_LIBS) $(LDLIBS)
+$(transport_test): $(objects)/tests/http_transport_test.o $(core_objects) $(http_objects)
+	$(CXX) $(LDFLAGS) $(static_link_flag) -pthread -o "$@" $^ $(DEPS_LIBS) $(LDLIBS) $(platform_libs)
 
-test: all $(output)/codex-core-test $(output)/codex-self-test $(output)/codex-transport-test
-	"$(output)/codex-core-test"
-	"$(output)/codex-self-test"
-	$(NODE) tests/cli_dispatch_test.cjs "$(output)/codex-cpp"
-	$(NODE) tests/http_transport_test.cjs "$(output)/codex-transport-test"
+test: all $(core_test) $(self_test) $(transport_test)
+	"$(core_test)"
+	"$(self_test)"
+	$(NODE) tests/cli_dispatch_test.cjs "$(application)"
+	$(NODE) tests/http_transport_test.cjs "$(transport_test)"
 endif
 
 clean:
 	@test ! -L build-native || { echo 'Refusing to clean through a symlinked build-native directory.' >&2; exit 1; }
+ifneq ($(platform_output),)
+	@test ! -L "build-native/$(patsubst %/,%,$(platform_output))" || { echo 'Refusing to clean through a symlinked platform build directory.' >&2; exit 1; }
+endif
 	rm -rf -- "$(output)"
 
 dependency_objects := $(runtime_objects) $(objects)/codex.o $(addprefix $(objects)/tests/,core_test.o agent_self_test.o http_transport_test.o)
