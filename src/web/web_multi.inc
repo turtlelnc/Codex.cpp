@@ -9,11 +9,16 @@ struct HostedService : Service {
   std::set<std::string> active_projects;
   bool stopping = false;
   std::thread scheduler;
+  // A failed constructor must also release the account database lease.
+  struct StateLock {
 #if defined(_WIN32)
-  HANDLE state_lock = INVALID_HANDLE_VALUE;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    ~StateLock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
 #else
-  int state_lock = -1;
+    int handle = -1;
+    ~StateLock() { if (handle >= 0) ::close(handle); }
 #endif
+  } lease;
   bool hosted() const override {
     return true;
   }
@@ -25,12 +30,12 @@ struct HostedService : Service {
     private_dir(home);
     database_path = home / "server.json";
 #if defined(_WIN32)
-    state_lock = CreateFileW((home / "service.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+    lease.handle = CreateFileW((home / "service.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    require(state_lock != INVALID_HANDLE_VALUE, "Stop the service before editing accounts");
+    require(lease.handle != INVALID_HANDLE_VALUE, "Stop the service before editing accounts");
 #else
-    state_lock = ::open((home / "service.lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-    require(state_lock >= 0 && flock(state_lock, LOCK_EX | LOCK_NB) == 0,
+    lease.handle = ::open((home / "service.lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    require(lease.handle >= 0 && flock(lease.handle, LOCK_EX | LOCK_NB) == 0,
             "Stop the service before editing accounts");
 #endif
     database = read_json(database_path, database_limit);
@@ -49,28 +54,12 @@ struct HostedService : Service {
     persist();
   }
   ~HostedService() override {
-    {
-      std::lock_guard<std::recursive_mutex> lock(mutex);
-      stopping = true;
-      for (auto &[key, application] : apps) {
-        std::lock_guard<std::recursive_mutex> app_lock(application->mutex);
-        application->stopping = true;
-        if (application->child)
-          application->child->terminate();
-      }
-    }
+    begin_shutdown();
     if (scheduler.joinable())
       scheduler.join();
     for (auto &[key, thread] : workers)
       if (thread.joinable())
         thread.join();
-#if defined(_WIN32)
-    if (state_lock != INVALID_HANDLE_VALUE)
-      CloseHandle(state_lock);
-#else
-    if (state_lock >= 0)
-      ::close(state_lock);
-#endif
   }
   void begin_shutdown() override {
     std::lock_guard<std::recursive_mutex> lock(mutex);

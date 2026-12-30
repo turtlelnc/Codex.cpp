@@ -8,6 +8,24 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
     char name[]="boundary-test";char* args[]={name,nullptr};std::string why;
     auto parsed=parse_options(1,args,why);require(bool(parsed),why);Options initial=*parsed;
     if(subset=="all"||subset=="access"){
+      const auto broken = root / "startup-recovery";
+      private_dir(broken);
+      atomic_save(broken / "server.json", arr());
+      bool invalid = false;
+      try { HostedService rejected(broken, initial); }
+      catch (const std::runtime_error &) { invalid = true; }
+      require(invalid, "Malformed server state accepted");
+      atomic_save(broken / "server.json", obj());
+      { HostedService recovered(broken, initial); }
+#if !defined(_WIN32)
+      int pair[2];
+      require(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "Cannot create socket fixture");
+      ScopedSocket sender(pair[0]), receiver(pair[1]);
+      ScopedSocket high(::fcntl(receiver.fd, F_DUPFD, FD_SETSIZE));
+      const auto input = high.fd == invalid_socket ? receiver.fd : high.fd;
+      require(!socket_readable(input, 0) && send_all(sender.fd, "x") && socket_readable(input, 1000),
+              "HTTP socket readiness check failed");
+#endif
       HostedService service(root/"hosted",initial);service.binary=executable(name);
       for(const auto& user:{"owner","member","outsider"})service.add_user(user);
       service.database.fields["projects"].fields["fixture"]=obj({{"owner",str("owner")},{"members",arr({str("owner"),str("member")})}});
