@@ -13,3 +13,9 @@ The fixture test runs without Git. With Git 2.29 or newer, CTest also compares m
 The library supports Git's files ref backend. Reftable, object reads and writes, commit validation, index access, and worktree operations are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
 
 Only open metadata you are authorized to read. A `.git` file or `commondir` can point outside the worktree. The reader rejects symlinks in loose ref paths and does not provide a filesystem sandbox. Metadata reads do not acquire Git locks or establish a snapshot. Concurrent changes can become visible between reads.
+
+## Remote compatibility
+
+Replacing the application Git backend requires interoperable clone, fetch, push, pull, and remote management. Verify smart HTTP(S) against GitHub, GitLab, and Gitea with the same object history, refs, and working files as standard Git. Keep a local reference server in CI for deterministic protocol, cancellation, and interrupted-transfer tests. Exercise public clones and authenticated access separately. Run write tests against temporary repositories.
+
+Remote support depends on pack and delta handling, object validation, and transactional ref updates. Verify the received pack and required objects before publishing refs. Keep credentials in the host's credential layer and require the existing authorization and sandbox checks for network operations. GitHub pull requests, issues, and Actions use GitHub service APIs and have their own authorization and compatibility tests.
