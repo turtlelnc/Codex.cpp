@@ -77,8 +77,8 @@ public:
       row(stmt);
       if (items.items.empty())
         append(path, "");
-      for (auto &item : items.items)
-        append(path, item.str() + "\n");
+      for (const auto &item : items.items)
+        append(path, item.value + "\n");
       exec("COMMIT");
     } catch (...) {
       sqlite3_exec(db.get(), "ROLLBACK", nullptr, nullptr, nullptr);

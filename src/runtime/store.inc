@@ -16,7 +16,7 @@ struct MemorySessionStore final : SessionStore {
   void replace(const fs::path &path, const Json &values) override {
     std::string data;
     for (const auto &item : values.items)
-      data += item.str() + "\n";
+      data += item.value + "\n";
     records[path] = std::move(data);
   }
   bool exists(const fs::path &p) const override { return records.count(p) != 0; }
@@ -30,10 +30,27 @@ struct MemorySessionStore final : SessionStore {
 };
 struct JsonlSessionStore final : SessionStore {
   bool append(const fs::path &p, const std::string &bytes) override {
+    std::error_code ec;
+    const auto original_size = fs::file_size(p, ec);
+    const bool existed = !ec;
+    if (ec && ec != std::errc::no_such_file_or_directory)
+      return false;
     std::ofstream out(p, std::ios::app | std::ios::binary);
+    if (!out)
+      return false;
     out << bytes;
-    out.flush();
-    return bool(out);
+    out.close();
+    if (out)
+      return true;
+    // An unsuccessful write can still leave a prefix on disk. The session
+    // lease lets us roll the stream back before a later append.
+    if (existed)
+      fs::resize_file(p, original_size, ec);
+    else
+      fs::remove(p, ec);
+    if (ec)
+      throw std::runtime_error("Cannot undo partial session write: " + ec.message());
+    return false;
   }
   bool exists(const fs::path &p) const override { return fs::exists(p); }
   std::unique_ptr<std::istream> open(const fs::path &p) const override {
@@ -44,21 +61,23 @@ struct JsonlSessionStore final : SessionStore {
     // Unique staging name so concurrent writers never share a temporary file.
     fs::path staged = items_path;
     staged += "." + random_id("journal-new");
+    struct RemoveStaged {
+      const fs::path &path;
+      ~RemoveStaged() {
+        std::error_code ignored;
+        fs::remove(path, ignored);
+      }
+    } cleanup{staged};
     {
       std::ofstream file(staged, std::ios::binary | std::ios::trunc);
       if (!file)
         throw std::runtime_error("Cannot stage journal");
-      for (const auto &item : values.items) {
-        auto parsed = item.kind == Json::String ? parse_json(item.str()) : std::optional<Json>{};
-        if (!parsed || parsed->kind != Json::Object)
-          throw std::runtime_error("Invalid journal item");
-        file << item.str() << '\n';
-      }
-      file.flush();
+      for (const auto &item : values.items)
+        file << item.value << '\n';
+      file.close();
       if (!file)
         throw std::runtime_error("Cannot save journal");
     }
-    std::error_code ec;
 #if defined(_WIN32)
     // Readers and antivirus scanners can briefly hold a file without delete
     // sharing. Retry only transient lock/access failures, keeping the original
@@ -77,16 +96,13 @@ struct JsonlSessionStore final : SessionStore {
       if (attempt < 39)
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
-    if (!replaced) {
-      fs::remove(staged, ec);
+    if (!replaced)
       throw std::runtime_error("Cannot replace journal (Windows error " + std::to_string(code) + ")");
-    }
 #else
+    std::error_code ec;
     fs::rename(staged, items_path, ec);
-    if (ec) {
-      fs::remove(staged, ec);
+    if (ec)
       throw std::runtime_error("Cannot replace journal");
-    }
 #endif
   }
 };

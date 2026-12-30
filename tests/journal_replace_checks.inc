@@ -19,6 +19,11 @@ static int journal_replace_checks(const fs::path& root){
 #else
     if(!session.replace_items({next})||slurp(session.items_path)!=next+"\n")throw std::runtime_error("Atomic journal replacement failed");
 #endif
+    const std::string multiline = "{\n\"role\":\"user\",\"content\":\"multiline\"}";
+    const std::string malformed_checkpoint = R"({"type":"codex_context_checkpoint","version":2,"items":[]})";
+    if (session.record_item(multiline) || session.replace_items({old, malformed_checkpoint}) ||
+        session.items != std::vector<std::string>{next} || slurp(session.items_path) != next + "\n")
+      throw std::runtime_error("Invalid journal record changed the current context or disk journal");
     Session image_session;
     std::string error;
     if (!init_session(image_session, root, false, std::nullopt, error))
@@ -51,19 +56,30 @@ static int journal_replace_checks(const fs::path& root){
     if (::getrlimit(RLIMIT_FSIZE, &original_limit) != 0)
       throw std::runtime_error("Cannot inspect file size limit");
     struct rlimit limited = original_limit;
-    limited.rlim_cur = 32;
+    limited.rlim_cur = next.size() + 8;
     if (::setrlimit(RLIMIT_FSIZE, &limited) != 0)
       throw std::runtime_error("Cannot set file size limit");
     const auto prior_signal = ::signal(SIGXFSZ, SIG_IGN);
+    const std::string larger = R"({"role":"user","content":"a longer record for the partial file-size failure fixture"})";
+    const bool append_failed = !session.record_item(larger);
+    const bool replace_failed = !session.replace_items({larger});
     bool write_failed = false;
     try { workspace.write("editor.txt", std::string(64, 'x'), native_web::digest("original")); }
     catch (const std::runtime_error&) { write_failed = true; }
     ::signal(SIGXFSZ, prior_signal);
     if (::setrlimit(RLIMIT_FSIZE, &original_limit) != 0 || !write_failed || slurp(filename) != "original")
       throw std::runtime_error("Partial editor save changed the original file");
-    for (const auto& file : fs::directory_iterator(root))
+    if (!append_failed || !replace_failed || session.items != std::vector<std::string>{next} ||
+        slurp(session.items_path) != next + "\n")
+      throw std::runtime_error("Partial journal write changed the original context or disk journal");
+    for (const auto& file : fs::directory_iterator(root)) {
       if (file.path().filename().u8string().rfind(".codex-editor-", 0) == 0)
         throw std::runtime_error("Editor save left a staging file");
+      if (file.path().filename().u8string().find("journal-new") != std::string::npos)
+        throw std::runtime_error("Journal save left a staging file");
+    }
+    if (!session.record_item(old) || slurp(session.items_path) != next + "\n" + old + "\n")
+      throw std::runtime_error("Journal retry did not append a complete record");
     workspace.write("editor.txt", "updated", native_web::digest("original"));
     if (slurp(filename) != "updated") throw std::runtime_error("Editor retry did not save");
 #endif
