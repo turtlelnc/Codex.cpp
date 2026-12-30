@@ -1,0 +1,21 @@
+name: Linux Make build
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  linux-make:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install system development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config python3 libgit2-dev libcurl4-openssl-dev libssl-dev libsqlite3-dev
+      - name: Build and test with Make
+        run: ./build.sh --debug --sqlite --offline --jobs 2 --test
+      - name: Verify SQLite session storage
+        run: build-native/debug-sqlite/codex-self-test --journal-replacement-checks "$RUNNER_TEMP/sqlite-journal-replacement"
+      - name: Verify the embedded web UI and licenses
+        run: node tests/standalone_test.cjs build-native/debug-sqlite/codex-cpp

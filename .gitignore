@@ -16,3 +16,4 @@ __pycache__/
 /build-default-git/
 /build-release/
 /dist/
+/build-native/

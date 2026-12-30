@@ -12,6 +12,37 @@
 
 ## 编译
 
+### Linux 本地 Make 构建
+
+在 Linux 上可使用 GNU Make、支持 C++17 的 C/C++ 编译器、Python 3.10+ 和
+`pkg-config` 直接构建。先安装 libgit2、libcurl（7.85+）和 OpenSSL 开发包。
+Debian/Ubuntu 上所需的基本开发包是：
+
+```sh
+sudo apt-get install build-essential python3 pkg-config libgit2-dev libcurl4-openssl-dev libssl-dev
+./build.sh --release --offline --jobs 2
+./build-native/release/codex-cpp --help
+```
+
+脚本始终离线，只使用已安装的库。可用 `PKG_CONFIG_PATH` 选择其他本地安装，
+或同时设置 `DEPS_CFLAGS` 和 `DEPS_LIBS` 指定编译及链接参数。也可直接执行
+`make -j2`。网页、字体、内置技能、插件模板、MiniWeb 脚本及许可证会编入程序。
+`--licenses` 中的 libgit2 与 libcurl 上游许可文本取自 CMake 固定的
+libgit2 1.8.4 及 curl 8.23.0 源码。
+
+默认配置为 `--release`。可选择 `--debug`，或加上 `--sqlite`（需 SQLite 3.31+
+开发包）和 `--static`（需所有依赖及传递依赖的静态库）。各组合独立增量构建，
+例如 `--debug --sqlite` 的产物为 `build-native/debug-sqlite/codex-cpp`。
+`--test` 需 Node.js 并运行核心、运行时、CLI 和 HTTP 传输测试。
+`--minimal --test` 仅运行帮助与许可证的快速检查，包含同样的程序功能。
+`--clean` 清理指定组合的构建目录。
+如需嵌入已有的 Linux bubblewrap 可执行文件，同时设置 `BWRAP` 和 `BWRAP_LICENSE`
+为该程序及其许可证的本地路径。
+
+此构建方式的验证范围为 Linux。发布包、macOS、Windows 和 Termux 的构建见下节。
+
+### CMake 构建
+
 需要 CMake、C/C++ 编译器（主程序 C++17），不需要 Python。构建时需保留 `src/` 和 `codex_runtime.inc`；
 CMake 将网页资源直接编入程序；`web/` 目录仅在开发和覆盖页面时使用。
 Linux/macOS 构建另需 OpenSSL 开发包及静态库；Windows 使用系统 Schannel。
