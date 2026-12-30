@@ -1,3 +1,4 @@
+static constexpr size_t journal_record_limit = 48 * 1024 * 1024;
 // Keep only a bounded display tail in memory; it must never replace the disk log.
 static constexpr size_t transcript_tail_limit = 2'000'000;
 static std::string transcript_tail(const fs::path &path) {
@@ -146,6 +147,8 @@ struct Session {
             if (plugin_text(request, "path") != items_path.u8string())
               throw std::runtime_error("Journal path changed");
             auto stored = request.get("item");
+            if (stored && stored->kind == Json::String && stored->str().size() > journal_record_limit)
+              throw std::runtime_error("Journal item exceeds 48 MiB");
             auto parsed =
                 stored && stored->kind == Json::String ? parse_json(stored->str()) : std::optional<Json>{};
             if (!parsed || parsed->kind != Json::Object)
@@ -359,7 +362,7 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
       auto &f=*stream;
       std::string line;
       while (std::getline(f, line)) {
-        auto parsed = line.size() <= 12'000'000 ? parse_json(line) : std::optional<Json>{};
+        auto parsed = line.size() <= journal_record_limit ? parse_json(line) : std::optional<Json>{};
         if (!parsed || parsed->kind != Json::Object) {
           err = "invalid session item journal";
           unlock_session(s, previous);
