@@ -389,21 +389,22 @@ private:
         response = api.call_chat(request_input, request_tools, err, show_delta, update_elapsed, bool(tui),
                                  show_reasoning);
       }
-      if (reasoning_received &&
-          !session.record_item("{\"type\":\"codex_reasoning\",\"format\":\"" +
-                               std::string(api.style == ApiStyle::ChatCompletions ? "chat" : "responses") +
-                               "\",\"text\":\"" + json_escape(streamed_reasoning) + "\"}")) {
-        err = "could not save reasoning";
-        return 3;
-      }
-
+      auto save_reasoning = [&](bool replay) {
+        return !reasoning_received ||
+               session.record_item("{\"type\":\"codex_reasoning\",\"format\":\"" +
+                                   std::string(api.style == ApiStyle::ChatCompletions ? "chat" : "responses") +
+                                   "\",\"text\":\"" + json_escape(streamed_reasoning) +
+                                   (replay ? "\"}" : "\",\"replay\":false}"));
+      };
 #if !defined(_WIN32)
       if (tui_interrupt_requested) {
+        save_reasoning(false);
         plugin_turn_status = "interrupted";
         return 130;
       }
 #endif
       if (!response) {
+        save_reasoning(false);
         if (!opt.json && !tui && !streamed_text.empty())
           std::cout << '\n';
         if (err == "Interrupted by Esc") {
@@ -430,7 +431,12 @@ private:
       }
       agent_group::validate_calls(*response);
       if (opt.no_tools && !response->calls.empty()) {
+        save_reasoning(false);
         session.emit(EventKind::Error, R"({"message":"Tool call refused: tools are disabled"})");
+        return 3;
+      }
+      if (!save_reasoning(!response->calls.empty() || (response->text && !trim(*response->text).empty()))) {
+        err = "could not save reasoning";
         return 3;
       }
       session.emit(EventKind::ModelOutput, "{\"step\":" + std::to_string(step) + ",\"response_id\":\"" +
@@ -443,9 +449,12 @@ private:
           else
             std::cout << '\n';
         }
-        if (response->text && !response->text->empty())
-          session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(*response->text) +
-                              "\"}");
+        if (response->text && (!response->text->empty() || api.style == ApiStyle::ChatCompletions) &&
+            !session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(*response->text) +
+                                 "\"}")) {
+          err = "could not save assistant tool preamble";
+          return 3;
+        }
         for (const auto &c : response->calls)
           if (!session.record_item("{\"type\":\"function_call\",\"call_id\":\"" + json_escape(c.call_id) +
                                    "\",\"name\":\"" + json_escape(c.name) + "\",\"arguments\":\"" +
@@ -558,7 +567,7 @@ private:
         const std::string answer = trim(*response->text);
         conversation.last_assistant = answer;
         session.append_transcript("\n[assistant final]\n" + answer + "\n");
-        if (!session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(answer) + "\"}")) {
+        if (!session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(*response->text) + "\"}")) {
           err = "could not save assistant response";
           return 3;
         }
