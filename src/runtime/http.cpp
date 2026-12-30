@@ -176,9 +176,15 @@ WebReply native_http(const std::string &url, const std::string &body, const std:
     }
   } while (running);
   int remaining = 0;
-  while (auto message = curl_multi_info_read(multi, &remaining))
-    if (message->msg == CURLMSG_DONE && message->data.result != CURLE_OK && reply.error.empty())
-      reply.error = std::string("curl failed: ") + curl_easy_strerror(message->data.result);
+  while (auto message = curl_multi_info_read(multi, &remaining)) {
+    if (message->msg != CURLMSG_DONE || message->data.result == CURLE_OK || !reply.error.empty())
+      continue;
+    const auto result = message->data.result;
+    reply.failed_before_connect = result == CURLE_COULDNT_RESOLVE_PROXY ||
+                                  result == CURLE_COULDNT_RESOLVE_HOST ||
+                                  result == CURLE_COULDNT_CONNECT;
+    reply.error = std::string("curl failed: ") + curl_easy_strerror(result);
+  }
   curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &reply.status);
   return reply;
 }

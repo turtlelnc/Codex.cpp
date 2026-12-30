@@ -56,6 +56,10 @@ function done(res) {
       let raw = '';
       for await (const bytes of req) raw += bytes;
       requests++;
+      if (scenario === 'disconnect-before-headers') {
+        req.socket.destroy();
+        return;
+      }
       if (scenario === 'overload' && requests === 1) {
         res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' });
         res.end(JSON.stringify({ error: { code: 'server_is_overloaded' } }));
@@ -341,6 +345,10 @@ function done(res) {
     await finish();
     assert.equal(requests, 1, 'a 503 after SSE data must not replay the model request');
     assert(!fs.existsSync(path.join(workspace, 'must-not-exist.txt')));
+    await begin('disconnect-before-headers');
+    await finish();
+    assert.equal(requests, 1, 'a disconnect after sending the request must not replay it');
+    assert((await rpc('snapshot')).error);
     await begin('quota');
     await finish();
     assert.equal(requests, 1, 'quota failures must not auto-retry');
