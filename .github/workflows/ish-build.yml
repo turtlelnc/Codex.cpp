@@ -25,11 +25,11 @@ jobs:
               grep -n -C 5 -i "error:" build.log || tail -n 60 build.log
               exit 1
             fi
-            ls -la build
+            build/codex-cpp --help >/dev/null
           '
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
           name: codex-cpp-linux-x86
-          path: build/codex-cpp*
+          path: build/codex-cpp
           if-no-files-found: error

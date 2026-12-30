@@ -302,17 +302,18 @@ std::string read_bytes(const fs::path &path, size_t limit = 16 * 1024 * 1024) {
 #endif
 }
 
-J read_json(const fs::path &path) {
+J read_json(const fs::path &path, size_t limit = 16 * 1024 * 1024) {
   if (!fs::exists(path))
     return obj();
-  auto parsed = parse_json(read_bytes(path));
+  auto parsed = parse_json(read_bytes(path, limit));
   require(parsed && parsed->kind == J::Object, "Invalid saved state");
   return *parsed;
 }
-void atomic_save(const fs::path &path, const J &value) {
+void atomic_save(const fs::path &path, const J &value, size_t limit = std::string::npos) {
   auto temporary = path;
   temporary += "." + entropy();
   auto data = json_dump(value);
+  require(data.size() <= limit, "Saved state exceeds size limit");
 #if defined(_WIN32)
   struct RemovePartial {fs::path path;~RemovePartial(){std::error_code ignored;fs::remove(path,ignored);}} remove_partial{temporary};
   std::ofstream stream(temporary, std::ios::binary);

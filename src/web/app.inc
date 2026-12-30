@@ -313,7 +313,7 @@ struct App {
           line_start = chunk_start + i + 1;
         } else if (!skip) {
           line += buffer[i];
-          require(line.size() <= 12'000'000, "Session journal record exceeds 12 MB");
+          require(line.size() <= journal_record_limit, "Session journal record exceeds 48 MiB");
         }
       }
     }
