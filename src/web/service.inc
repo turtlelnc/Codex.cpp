@@ -226,8 +226,10 @@ struct Service {
 #if defined(_WIN32)
     WSADATA data{};
     require(WSAStartup(MAKEWORD(2, 2), &data) == 0, "Winsock initialization failed");
+    struct WinsockCleanup { ~WinsockCleanup() { WSACleanup(); } } winsock;
 #endif
-    Socket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    ScopedSocket listener_guard(::socket(AF_INET, SOCK_STREAM, 0));
+    const auto listener = listener_guard.fd;
     require(listener != invalid_socket, "Cannot create web socket");
 #if !defined(_WIN32)
     ::fcntl(listener, F_SETFD, FD_CLOEXEC);
@@ -239,7 +241,6 @@ struct Service {
     address.sin_port = htons(static_cast<uint16_t>(port));
     require(inet_pton(AF_INET, host.c_str(), &address.sin_addr) == 1, "Use an IPv4 bind address");
     if (::bind(listener, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0) {
-      close_socket(listener);
       throw std::runtime_error("Cannot bind web port");
     }
     require(::listen(listener, 32) == 0, "Cannot listen on web port");
@@ -248,6 +249,24 @@ struct Service {
     std::deque<Socket> queue;
     bool stopped = false;
     std::vector<std::thread> threads;
+    // Also join the workers if creating a subsequent thread or accepting fails.
+    struct WorkerCleanup {
+      std::mutex &mutex;
+      std::condition_variable &ready;
+      std::deque<Socket> &queue;
+      bool &stopped;
+      std::vector<std::thread> &threads;
+      ~WorkerCleanup() {
+        {
+          std::lock_guard<std::mutex> lock(mutex);
+          stopped = true;
+          for (auto fd : queue) close_socket(fd);
+          queue.clear();
+        }
+        ready.notify_all();
+        for (auto &thread : threads) thread.join();
+      }
+    } cleanup{queue_mutex, ready, queue, stopped, threads};
     for (int i = 0; i < 8; ++i)
       threads.emplace_back([&]() {
         while (true) {
@@ -260,8 +279,8 @@ struct Service {
             fd = queue.front();
             queue.pop_front();
           }
+          ScopedSocket connection(fd);
           handle(fd);
-          close_socket(fd);
         }
       });
     ::signal(SIGINT, stop_service);
@@ -275,14 +294,10 @@ struct Service {
                 << "\n"
                 << std::flush;
     while (!stopping_service) {
-      fd_set waiting;
-      FD_ZERO(&waiting);
-      FD_SET(listener, &waiting);
-      timeval delay{0, 200000};
-      int selected = ::select(static_cast<int>(listener) + 1, &waiting, nullptr, nullptr, &delay);
-      if (selected <= 0)
+      if (!socket_readable(listener, 200))
         continue;
-      Socket fd = ::accept(listener, nullptr, nullptr);
+      ScopedSocket connection(::accept(listener, nullptr, nullptr));
+      const auto fd = connection.fd;
       if (fd == invalid_socket)
         continue;
 #if !defined(_WIN32)
@@ -290,22 +305,13 @@ struct Service {
 #endif
       {
         std::lock_guard<std::mutex> lock(queue_mutex);
-        if (queue.size() >= 32) {
-          close_socket(fd);
+        if (queue.size() >= 32)
           continue;
-        }
         queue.push_back(fd);
+        connection.fd = invalid_socket;
       }
       ready.notify_one();
     }
     begin_shutdown();
-    {
-      std::lock_guard<std::mutex> lock(queue_mutex);
-      stopped = true;
-    }
-    ready.notify_all();
-    for (auto &thread : threads)
-      thread.join();
-    close_socket(listener);
   }
 };

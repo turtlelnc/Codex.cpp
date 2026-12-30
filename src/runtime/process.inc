@@ -13,9 +13,23 @@ struct ProcessPolicy{
 };
 struct ExecutionContext{
   fs::path workspace,private_dir;bool unsafe=false;
-  void initialize(const fs::path& root){workspace=fs::absolute(root);if(!private_dir.empty())return;std::error_code ec;
-    private_dir=fs::temp_directory_path(ec)/random_id("codex-private");if(ec||!fs::create_directory(private_dir,ec))throw std::runtime_error("cannot create private execution directory");
-    fs::permissions(private_dir,fs::perms::owner_all,fs::perm_options::replace,ec);if(ec)throw std::runtime_error("cannot protect execution directory");private_dir=fs::canonical(private_dir);}
+  void initialize(const fs::path& root) {
+    auto next_workspace = fs::absolute(root);
+    if (private_dir.empty()) {
+      std::error_code ec;
+      auto directory = fs::temp_directory_path(ec) / random_id("codex-private");
+      if (ec || !fs::create_directory(directory, ec))
+        throw std::runtime_error("cannot create private execution directory");
+      fs::permissions(directory, fs::perms::owner_all, fs::perm_options::replace, ec);
+      auto canonical = ec ? fs::path{} : fs::canonical(directory, ec);
+      if (ec) {
+        fs::remove_all(directory, ec);
+        throw std::runtime_error("cannot protect execution directory");
+      }
+      private_dir = std::move(canonical);
+    }
+    workspace = std::move(next_workspace);
+  }
   ~ExecutionContext(){std::error_code ec;if(!private_dir.empty())fs::remove_all(private_dir,ec);}
 };
 static ExecutionContext execution;
@@ -75,6 +89,21 @@ public:
 #endif
   }
   bool start(std::vector<std::string> command,const ProcessPolicy& policy,std::string& error,bool merge_stderr=false){
+    if (!scratch.empty()
+#if !defined(_WIN32)
+        || pid > 0
+#endif
+    ) {
+      error = "process already started";
+      return false;
+    }
+    exit_code = -1;
+    eof = false;
+    struct StartCleanup {
+      ManagedProcess &process;
+      bool started = false;
+      ~StartCleanup() { if (!started) process.stop(); }
+    } cleanup{*this};
     if(command.empty()){error="empty process command";return false;}if(execution.workspace.empty())execution.initialize(fs::current_path());
     const bool unsafe=execution.unsafe||policy.unsafe;
     if (unsafe && policy.role == ProcessRole::IsolatedPlugin) {
@@ -83,7 +112,18 @@ public:
     }
     if(policy.role!=ProcessRole::Probe&&!unsafe&&!sandbox_available()){error="DENIED: "+backend()+" sandbox unavailable: "+sandbox_failure+"; no automatic unsafe fallback";return false;}
     auto executable=process_executable(command.front());if(executable.empty()){error="executable not found: "+command.front();return false;}command.front()=executable.string();
-    std::error_code ec;scratch=execution.private_dir/random_id("worker");fs::create_directories(scratch/"home",ec);if(ec){error=ec.message();return false;}fs::permissions(scratch,fs::perms::owner_all,fs::perm_options::replace,ec);
+    std::error_code ec;
+    auto directory = execution.private_dir / random_id("worker");
+    if (!fs::create_directory(directory, ec)) {
+      error = ec ? ec.message() : "process scratch directory already exists";
+      return false;
+    }
+    scratch = std::move(directory);
+    fs::permissions(scratch, fs::perms::owner_all, fs::perm_options::replace, ec);
+    if (ec || !fs::create_directory(scratch / "home", ec)) {
+      error = ec ? ec.message() : "cannot create process home directory";
+      return false;
+    }
     const auto workspace=policy.workspace.empty()?execution.workspace:fs::absolute(policy.workspace);
     if((!unsafe&&(policy.role==ProcessRole::Tool||policy.role==ProcessRole::Extension||policy.role==ProcessRole::Helper)) ||
        (policy.role==ProcessRole::Tool&&policy.writable&&!policy.unsafe))if(auto risk=external_hardlink_risk(workspace)){error="DENIED: "+*risk;return false;}
@@ -148,22 +188,74 @@ public:
 #endif
 #if defined(_WIN32)
     // Explicitly unsafe compatibility path. Job Objects manage lifetime, not isolation.
-    SECURITY_ATTRIBUTES inherit{sizeof inherit,nullptr,TRUE};HANDLE child_in=nullptr,child_out=nullptr;
-    if(!CreatePipe(&child_in,&input,&inherit,65536)||!CreatePipe(&output,&child_out,&inherit,65536)){error="cannot create process pipes";if(child_in)CloseHandle(child_in);if(child_out)CloseHandle(child_out);stop();return false;}
-    SetHandleInformation(input,HANDLE_FLAG_INHERIT,0);SetHandleInformation(output,HANDLE_FLAG_INHERIT,0);
     std::wstring line;for(size_t index=0;index<command.size();++index){const auto& arg=command[index];std::wstring wide=fs::u8path(arg).wstring();if(index==4&&command.size()==5&&command[1]=="/d"&&command[2]=="/s"&&command[3]=="/c"){line+=L" \""+wide+L"\"";continue;}if(!line.empty())line+=L' ';line+=L'"';size_t slashes=0;for(wchar_t ch:wide){if(ch==L'\\'){++slashes;continue;}line.append(ch==L'"'?slashes*2+1:slashes,L'\\');line+=ch;slashes=0;}line.append(slashes*2,L'\\');line+=L'"';}
     if(command.size()==5&&command[1]=="/d"&&command[2]=="/s"&&command[3]=="/c")line=L"\""+fs::u8path(command[0]).wstring()+L"\" /d /s /c \""+fs::u8path(command[4]).wstring()+L"\"";
-    STARTUPINFOW startup{};startup.cb=sizeof startup;startup.dwFlags=STARTF_USESTDHANDLES;startup.hStdInput=child_in;startup.hStdOutput=child_out;HANDLE quiet=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&inherit,OPEN_EXISTING,0,nullptr);startup.hStdError=merge_stderr?child_out:quiet;
-    job=CreateJobObjectW(nullptr,nullptr);JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    bool ok=job&&SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof limits);PROCESS_INFORMATION child{};
     std::sort(env.begin(),env.end(),[](std::string a,std::string b){std::transform(a.begin(),a.end(),a.begin(),::toupper);std::transform(b.begin(),b.end(),b.begin(),::toupper);return a<b;});
     std::wstring block;for(const auto& item:env){block+=fs::u8path(item).wstring();block+=L'\0';}block+=L'\0';
-    if(ok)ok=CreateProcessW(nullptr,line.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,block.data(),cwd.c_str(),&startup,&child)!=0;
-    CloseHandle(child_in);CloseHandle(child_out);if(quiet!=INVALID_HANDLE_VALUE)CloseHandle(quiet);
-    if(!ok){error="cannot start process: "+std::to_string(GetLastError());stop();return false;}process=child.hProcess;if(!AssignProcessToJobObject(job,process)){CloseHandle(child.hThread);error="cannot assign process job: "+std::to_string(GetLastError());stop();return false;}ResumeThread(child.hThread);CloseHandle(child.hThread);return true;
+    struct LocalHandle {
+      HANDLE handle = nullptr;
+      ~LocalHandle() { if (handle && handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    } child_in, child_out, quiet, thread;
+    SECURITY_ATTRIBUTES inherit{sizeof inherit,nullptr,TRUE};
+    if (!CreatePipe(&child_in.handle, &input, &inherit, 65536) ||
+        !CreatePipe(&output, &child_out.handle, &inherit, 65536) ||
+        !SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) ||
+        !SetHandleInformation(output, HANDLE_FLAG_INHERIT, 0)) {
+      error = "cannot configure process pipes: " + std::to_string(GetLastError());
+      return false;
+    }
+    if (!merge_stderr)
+      quiet.handle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &inherit, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof startup;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = child_in.handle;
+    startup.StartupInfo.hStdOutput = child_out.handle;
+    startup.StartupInfo.hStdError = merge_stderr ? child_out.handle : quiet.handle;
+    if (startup.StartupInfo.hStdError == INVALID_HANDLE_VALUE) {
+      error = "cannot open process stderr: " + std::to_string(GetLastError());
+      return false;
+    }
+    SIZE_T attribute_bytes = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_bytes);
+    std::vector<unsigned char> attributes(attribute_bytes);
+    startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attribute_bytes)) {
+      error = "cannot isolate process handles: " + std::to_string(GetLastError());
+      return false;
+    }
+    struct AttributeCleanup {
+      LPPROC_THREAD_ATTRIBUTE_LIST list;
+      ~AttributeCleanup() { DeleteProcThreadAttributeList(list); }
+    } attribute_cleanup{startup.lpAttributeList};
+    HANDLE inherited[] = {child_in.handle, child_out.handle, quiet.handle};
+    const auto inherited_bytes = sizeof(HANDLE) * (merge_stderr ? 2 : 3);
+    if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherited, inherited_bytes, nullptr, nullptr)) {
+      error = "cannot select process handles: " + std::to_string(GetLastError());
+      return false;
+    }
+    job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    PROCESS_INFORMATION child{};
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits) ||
+        !CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
+                        CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                        block.data(), cwd.c_str(), &startup.StartupInfo, &child)) {
+      error = "cannot start process: " + std::to_string(GetLastError());
+      return false;
+    }
+    process = child.hProcess;
+    thread.handle = child.hThread;
+    if (!AssignProcessToJobObject(job, process) || ResumeThread(thread.handle) == DWORD(-1)) {
+      error = "cannot launch process in job: " + std::to_string(GetLastError());
+      return false;
+    }
 #else
-    int incoming[2],outgoing[2];if(::pipe(incoming)!=0){error="pipe failed";return false;}if(::pipe(outgoing)!=0){::close(incoming[0]);::close(incoming[1]);error="pipe failed";return false;}
     std::vector<char*> argv,environment;for(auto& arg:command)argv.push_back(arg.data());argv.push_back(nullptr);for(auto& item:env)environment.push_back(item.data());environment.push_back(nullptr);
+    int incoming[2],outgoing[2];if(::pipe(incoming)!=0){error="pipe failed";return false;}if(::pipe(outgoing)!=0){::close(incoming[0]);::close(incoming[1]);error="pipe failed";return false;}
 #if defined(__APPLE__)
     int directory_fd=-1;if(!policy.pinned_directory.empty()){directory_fd=::open(policy.pinned_directory.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(directory_fd<0){::close(incoming[0]);::close(incoming[1]);::close(outgoing[0]);::close(outgoing[1]);error="Cannot pin Creator directory";return false;}}
     posix_spawnattr_t attributes;posix_spawnattr_init(&attributes);posix_spawnattr_setflags(&attributes,POSIX_SPAWN_CLOEXEC_DEFAULT|POSIX_SPAWN_SETPGROUP);posix_spawnattr_setpgroup(&attributes,0);
@@ -184,8 +276,18 @@ public:
       if(::chdir(cwd.c_str())!=0)_exit(126);::execve(argv.front(),argv.data(),environment.data());_exit(127);}
 #endif
     ::close(incoming[0]);::close(outgoing[1]);if(pid<0){::close(incoming[1]);::close(outgoing[0]);error="fork failed";return false;}
-    input=incoming[1];output=outgoing[0];::fcntl(input,F_SETFL,::fcntl(input,F_GETFL,0)|O_NONBLOCK);::fcntl(output,F_SETFL,::fcntl(output,F_GETFL,0)|O_NONBLOCK);return true;
+    input = incoming[1];
+    output = outgoing[0];
+    for (int fd : {input, output}) {
+      const int flags = ::fcntl(fd, F_GETFL, 0);
+      if (flags == -1 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+        error = "cannot configure process pipe: " + std::string(std::strerror(errno));
+        return false;
+      }
+    }
 #endif
+    cleanup.started = true;
+    return true;
   }
   // Positive: bytes; zero: timeout; -1: EOF; -2: error.
   int receive(char* data,size_t size,int timeout=100){if(eof)return -1;
@@ -221,7 +323,7 @@ public:
     return exit_code;}
   void stop(){close_input();
 #if defined(_WIN32)
-    if(job){CloseHandle(job);job=nullptr;}if(process){TerminateProcess(process,1);wait(1000);}if(output){CloseHandle(output);output=nullptr;}
+    if(job){CloseHandle(job);job=nullptr;}if(process){TerminateProcess(process,1);wait(1000);if(process){CloseHandle(process);process=nullptr;}}if(output){CloseHandle(output);output=nullptr;}
 #else
     if(pid>0){::kill(-pid,SIGTERM);::kill(pid,SIGTERM);if(wait(200)<0&&pid>0){::kill(-pid,SIGKILL);::kill(pid,SIGKILL);wait(1000);}}if(output>=0){::close(output);output=-1;}
 #endif

@@ -36,7 +36,7 @@ struct App {
   std::string sid, error, draft, reasoning_draft, permission = "workspace", active = "codex", pending_id;
   J model_activity = obj(), task_controls = obj();
   std::string task_owner, task_channel;
-  std::set<std::string> active_tasks, retried_tasks;
+  std::set<std::string> active_tasks;
   J pending, events = arr(), messages = arr(), submissions = obj(),
              registry = obj({{"providers", arr()}, {"active", str("codex")}});
   Options options;
@@ -274,8 +274,10 @@ struct App {
             "Linked session journal denied");
     uint64_t size = static_cast<uint64_t>(info.st_size);
 #endif
-    uint64_t offset = tail && size > tail ? size - tail : 0;
-    bool skip = offset != 0;
+    bool skip = tail && size > tail;
+    // Include the preceding byte so a tail that begins on a record boundary
+    // retains that complete record.
+    uint64_t offset = skip ? size - tail - 1 : 0;
     if (tail)
       journal_truncated = skip;
 #if defined(_WIN32)
@@ -304,17 +306,22 @@ struct App {
         break;
       const uint64_t chunk_start = offset;
       offset += static_cast<uint64_t>(n);
-      for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
-        if (buffer[i] == '\n') {
-          if (!skip && !visit(line, line_start))
-            return;
-          line.clear();
-          skip = false;
-          line_start = chunk_start + i + 1;
-        } else if (!skip) {
-          line += buffer[i];
-          require(line.size() <= journal_record_limit, "Session journal record exceeds 48 MiB");
+      const auto *end = buffer + n;
+      for (const char *begin = buffer; begin < end;) {
+        const auto *newline = static_cast<const char *>(std::memchr(begin, '\n', end - begin));
+        const auto length = static_cast<size_t>((newline ? newline : end) - begin);
+        if (!skip) {
+          require(length <= journal_record_limit - line.size(), "Session journal record exceeds 48 MiB");
+          line.append(begin, length);
         }
+        if (!newline)
+          break;
+        if (!skip && !visit(line, line_start))
+          return;
+        line.clear();
+        skip = false;
+        begin = newline + 1;
+        line_start = chunk_start + (begin - buffer);
       }
     }
     // A writer may be halfway through the final line. Wait for its newline.
@@ -457,7 +464,10 @@ struct App {
       return journal_cache;
     }
     journal_key = cache_key;
-    journal_cache = arr(std::vector<J>(rows.begin(), rows.end()));
+    journal_cache = arr();
+    journal_cache.items.reserve(rows.size());
+    for (auto &row : rows)
+      journal_cache.items.push_back(std::move(row));
     return journal_cache;
   }
   J sessions() {
@@ -656,12 +666,9 @@ struct App {
     if (design)
       args.push_back("--design");
     auto environment = secrets;
-    task_channel = entropy();
-    task_owner = actor;
-    task_controls = obj();
-    active_tasks.clear();
-    retried_tasks.clear();
-    environment["CODEX_CPP_TASK_CHANNEL"] = task_channel;
+    auto next_channel = entropy();
+    auto next_owner = actor;
+    environment["CODEX_CPP_TASK_CHANNEL"] = next_channel;
     environment["CODEX_CPP_FLOW_SCOPE"] = digest(actor);
     environment["CODEX_CPP_AGENT_GROUP"] = flag(preferences,"subagents") && !side_mode && !suggestion_mode
         ? json_dump(field(preferences,"agent_group",default_agents())) : "off";
@@ -708,8 +715,10 @@ struct App {
           bool running;
           {
             std::lock_guard<std::recursive_mutex> lock(mutex);
-            bytes = child->receive();
+            // Observe exit before draining so a final frame cannot arrive between
+            // an empty nonblocking read and the exit check.
             running = child->running();
+            bytes = child->receive();
             if (stopping) {
               child->terminate();
               running = false;
@@ -846,6 +855,11 @@ struct App {
       try { save(); } catch (...) {}
       throw;
     }
+    // The worker cannot acquire mutex until this launch has committed.
+    task_channel = std::move(next_channel);
+    task_owner = std::move(next_owner);
+    task_controls = obj();
+    active_tasks.clear();
     stopping = false;
     events = arr();
     pending = J{};
@@ -1102,14 +1116,16 @@ struct App {
                   (action == "cancel" || action == "pause" || action == "resume" || action == "retry"),
               "Invalid task action");
       require(active_tasks.count(id), "Task finished or unavailable");
-      require(text(task_controls, id) != "cancel", "Cancellation already requested");
-      require(action != "retry" || !retried_tasks.count(id), "Only one manual retry per task");
+      auto control = field(task_controls, id, obj());
+      require(text(control, "action") != "cancel", "Cancellation already requested");
+      require(action != "retry" || !flag(control, "retry"), "Only one manual retry per task");
+      control.fields["action"] = str(action);
+      if (action == "retry")
+        control.fields["retry"] = boolean(true);
       auto next = task_controls;
-      next.fields[id] = str(action);
+      next.fields[id] = std::move(control);
       atomic_save(auth_home / ("task-" + task_channel + ".json"), next);
       task_controls = std::move(next);
-      if (action == "retry")
-        retried_tasks.insert(id);
       return obj({{"action", str(action)}});
     }
     if (op == "stop") {

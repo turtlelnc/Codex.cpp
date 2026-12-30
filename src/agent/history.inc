@@ -72,6 +72,11 @@ static std::vector<std::string> responses_history(const Session &session) {
               input.end());
   return input;
 }
+static bool abandoned_reasoning(const Json &item) {
+  const auto type = item.get("type"), replay = item.get("replay");
+  return type && type->str() == "codex_reasoning" && replay && replay->kind == Json::Other &&
+         replay->value == "false";
+}
 static std::vector<std::string> chat_history(const Session &session, const std::string &instructions,
                                              bool carry_reasoning = false) {
   const auto items = paired_items(session);
@@ -81,8 +86,11 @@ static std::vector<std::string> chat_history(const Session &session, const std::
   std::string pending_reasoning, pending_content = "null";
   bool pending_reasoning_present = false;
   const bool uses_reasoning_extension = std::any_of(items.begin(), items.end(), [](const std::string &raw) {
-    return json_string_field(raw, "type") == std::optional<std::string>("codex_reasoning") &&
-           json_string_field(raw, "format") != std::optional<std::string>("responses");
+    auto item = parse_json(raw);
+    const auto type = item ? item->get("type") : nullptr;
+    const auto format = item ? item->get("format") : nullptr;
+    return type && type->str() == "codex_reasoning" && (!format || format->str() != "responses") &&
+           !abandoned_reasoning(*item);
   });
   auto flush_calls = [&]() {
     if (!calls.empty()) {
@@ -101,7 +109,7 @@ static std::vector<std::string> chat_history(const Session &session, const std::
   for (size_t item_index = 0; item_index < items.size(); ++item_index) {
     const auto item = model_input_item(items[item_index]);
     auto j = parse_json(item);
-    if (!j)
+    if (!j || abandoned_reasoning(*j))
       continue;
     const auto type = at(&*j, "type"), role = at(&*j, "role");
     if (type && type->str() == "codex_reasoning") {
@@ -248,6 +256,8 @@ static bool compact_session(Session &session, const ApiClient &api, std::string 
       continue;
     std::string event = session.items[index];
     if (auto item = parse_json(event)) {
+      if (abandoned_reasoning(*item))
+        continue;
       if (auto content = item->get("content"); content && content->kind == Json::Array) {
         for (auto &part : item->fields["content"].items)
           if (json_string_field(json_dump(part), "type") == std::optional<std::string>("input_image"))

@@ -200,6 +200,7 @@ jobs:
       - run: cmake --build build-core --target codex-core-test codex-self-test codex-transport-test --parallel 2
       - run: cmake --build build-core --target codex-cpp plugin-demo --parallel 2
       - run: node tests/session_backend_test.cjs build-core/codex-cpp build-core/plugin-demo/plugin.json
+      - run: ./build-core/codex-self-test --journal-replacement-checks "$RUNNER_TEMP/sqlite-journal-replacement"
       - run: ./build-core/codex-core-test
       - run: node tests/http_transport_test.cjs build-core/codex-transport-test
       - shell: bash

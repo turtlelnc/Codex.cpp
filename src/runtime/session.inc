@@ -94,6 +94,21 @@ static std::optional<std::vector<std::string>> checkpoint_context(const Json &re
   }
   return context;
 }
+static Json parse_journal_item(const std::string &raw) {
+  if (raw.size() > journal_record_limit)
+    throw std::runtime_error("Journal item exceeds 48 MiB");
+  if (raw.find('\n') != std::string::npos)
+    throw std::runtime_error("Journal item must occupy a single line");
+  auto parsed = parse_json(raw);
+  if (!parsed || parsed->kind != Json::Object)
+    throw std::runtime_error("Invalid journal item");
+  return std::move(*parsed);
+}
+static Json parse_journal_item(const Json *item) {
+  if (!item || item->kind != Json::String)
+    throw std::runtime_error("Invalid journal item");
+  return parse_journal_item(item->value);
+}
 struct SessionEvents {
   using Listener = std::function<void(const std::string &)>;
   std::vector<Listener> listeners;
@@ -136,10 +151,9 @@ struct Session {
     return n;
   }
   bool record_item(const std::string &item) {
+    storage_error.clear();
     try {
-      auto value = parse_json(item);
-      if (!value || value->kind != Json::Object)
-        return false;
+      (void)parse_journal_item(item);
       auto result = plugin_call(
           "journal.append",
           plugin_object({{"path", plugin_string(items_path.u8string())}, {"item", plugin_string(item)}}),
@@ -147,29 +161,23 @@ struct Session {
             if (plugin_text(request, "path") != items_path.u8string())
               throw std::runtime_error("Journal path changed");
             auto stored = request.get("item");
-            if (stored && stored->kind == Json::String && stored->str().size() > journal_record_limit)
-              throw std::runtime_error("Journal item exceeds 48 MiB");
-            auto parsed =
-                stored && stored->kind == Json::String ? parse_json(stored->str()) : std::optional<Json>{};
-            if (!parsed || parsed->kind != Json::Object)
-              throw std::runtime_error("Invalid journal item");
-            (void)checkpoint_context(*parsed);
-            const bool ok = store->append(items_path,stored->str()+"\n");
+            (void)checkpoint_context(parse_journal_item(stored));
+            const bool ok = store->append(items_path, stored->value + "\n");
             return plugin_object({{"ok", plugin_bool(ok)}, {"item", *stored}});
           });
-      if (!plugin_flag(result, "ok"))
+      if (!plugin_flag(result, "ok")) {
+        storage_error = "Cannot append journal item";
         return false;
+      }
       auto stored = result.get("item");
-      auto parsed =
-          stored && stored->kind == Json::String ? parse_json(stored->str()) : std::optional<Json>{};
-      if (!parsed || parsed->kind != Json::Object)
-        return false;
-      apply_journal_item(stored->str(), *parsed);
+      auto parsed = parse_journal_item(stored);
+      apply_journal_item(stored->value, parsed);
       return true;
     } catch (const std::exception &e) {
       storage_error = e.what();
       return false;
     } catch (...) {
+      storage_error = "Unknown journal append error";
       return false;
     }
   }
@@ -209,9 +217,7 @@ struct Session {
       Json list;
       list.kind = Json::Array;
       for (const auto &raw : compacted) {
-        auto item = parse_json(raw);
-        if (!item || item->kind != Json::Object)
-          return false;
+        (void)checkpoint_context(parse_journal_item(raw));
         list.items.push_back(plugin_string(raw));
       }
       auto result = plugin_call(
@@ -222,7 +228,9 @@ struct Session {
             auto values = request.get("items");
             if (!values || values->kind != Json::Array)
               throw std::runtime_error("Invalid journal items");
-            store->replace(items_path,*values);
+            for (const auto &value : values->items)
+              (void)checkpoint_context(parse_journal_item(&value));
+            store->replace(items_path, *values);
             return plugin_object({{"ok", plugin_bool(true)}, {"items", *values}});
           });
       if (!plugin_flag(result, "ok"))
@@ -232,10 +240,11 @@ struct Session {
         return false;
       std::vector<std::string> replacement;
       for (const auto &value : stored->items) {
-        auto parsed = value.kind == Json::String ? parse_json(value.str()) : std::optional<Json>{};
-        if (!parsed || parsed->kind != Json::Object)
-          return false;
-        replacement.push_back(value.str());
+        auto checkpoint = checkpoint_context(parse_journal_item(&value));
+        if (checkpoint)
+          replacement = std::move(*checkpoint);
+        else
+          replacement.push_back(value.value);
       }
       items = std::move(replacement);
       estimated_tokens = 0;
@@ -317,8 +326,13 @@ struct Session {
     return true;
   }
 };
-static bool lock_session(Session &s, Session *previous, std::string &err);
-static void unlock_session(Session &s, Session *previous); // defined after the portable lease is included
+struct SessionLockHandoff {
+  Session &session;
+  Session *previous = nullptr;
+  bool acquired = false, committed = false;
+  bool acquire(Session *source, std::string &err);
+  ~SessionLockHandoff();
+};
 static bool init_session(Session &s, const fs::path &root, bool echo_json,
                          const std::optional<std::string> &resume, std::string &err,
                          Session *previous = nullptr) {
@@ -347,12 +361,12 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
   }
   // One process owns an open session: concurrent resumes must not interleave
   // transcript rewrites or journal compaction.
-  if (dynamic_cast<MemorySessionStore *>(s.store.get()) == nullptr && !lock_session(s, previous, err))
+  SessionLockHandoff lock{s};
+  if (dynamic_cast<MemorySessionStore *>(s.store.get()) == nullptr && !lock.acquire(previous, err))
     return false;
   if (resume) {
     if (!s.store->exists(s.transcript_path) && !s.store->exists(s.events_path) && !s.store->exists(s.items_path)) {
       err = "session not found: " + s.id;
-      unlock_session(s, previous);
       return false;
     }
     if (s.store->exists(s.transcript_path))
@@ -365,20 +379,17 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
         auto parsed = line.size() <= journal_record_limit ? parse_json(line) : std::optional<Json>{};
         if (!parsed || parsed->kind != Json::Object) {
           err = "invalid session item journal";
-          unlock_session(s, previous);
           return false;
         }
         try {
           s.apply_journal_item(line, *parsed);
         } catch (const std::exception &e) {
           err = e.what();
-          unlock_session(s, previous);
           return false;
         }
       }
       if (!f.eof()) {
         err = "could not read session item journal";
-        unlock_session(s, previous);
         return false;
       }
     } else if (!s.transcript.empty()) {
@@ -390,7 +401,6 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
       std::vector<char> buffer(1024 * 1024);
       if (!legacy) {
         err = "could not read legacy transcript";
-        unlock_session(s, previous);
         return false;
       }
       while (legacy) {
@@ -415,7 +425,6 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
         migrated.push_back("{\"role\":\"user\",\"content\":\"" + json_escape(carry) + "\"}");
       if (legacy.bad() || !s.replace_items(migrated)) {
         err = "could not migrate session transcript";
-        unlock_session(s, previous);
         return false;
       }
     }
@@ -427,6 +436,7 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
     s.store->append(s.meta_path,meta.str());
     s.emit(EventKind::SessionStarted, "{\"cwd\":\"" + json_escape(root.string()) + "\"}");
   }
+  lock.committed = true;
   return true;
 }
 static std::vector<std::string> session_ids(const fs::path &root) {

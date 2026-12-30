@@ -168,8 +168,8 @@ struct ApiClient {
           if (line.size() > 1'000'000)
             throw std::runtime_error("Codex stream line exceeded 1 MB");
           if (data[i] == '\n') {
-            if (line.rfind("data: ", 0) == 0) {
-              if (auto event = parse_json(line.substr(6)))
+            if (line.rfind("data:", 0) == 0) {
+              if (auto event = parse_json(line.substr(5)))
                 progress.event(*event);
             } else if (line.rfind(":", 0) == 0)
               activity("heartbeat");
@@ -259,57 +259,6 @@ struct ApiClient {
       return {};
     }
     return r.body;
-  }
-  std::optional<ApiResponse> parse_codex_stream(const std::string &raw, std::string &err) const {
-    std::map<std::string, Json> done;
-    std::string id;
-    bool completed = false;
-    std::istringstream lines(raw);
-    std::string line;
-    while (std::getline(lines, line)) {
-      if (line.rfind("data: ", 0) != 0)
-        continue;
-      auto evt = parse_json(line.substr(6));
-      if (!evt)
-        continue;
-      auto type = evt->get("type");
-      if (!type)
-        continue;
-      if (type->str() == "response.output_item.done") {
-        auto item = evt->get("item");
-        if (!item)
-          continue;
-        auto idx = evt->get("output_index");
-        auto key = idx ? idx->value : std::to_string(done.size());
-        done[key] = *item;
-      } else if (type->str() == "response.completed") {
-        completed = true;
-        if (auto resp = evt->get("response")) {
-          if (auto x = resp->get("id"))
-            id = x->str();
-          if (auto out = resp->get("output"); out && out->kind == Json::Array)
-            for (size_t i = 0; i < out->items.size(); ++i)
-              done[std::to_string(i)] = out->items[i];
-        }
-      } else if (type->str() == "response.failed") {
-        err = "Codex backend reported a failed response";
-        return {};
-      }
-    }
-    if (!completed) {
-      err = "Codex stream ended before response.completed";
-      return {};
-    }
-    std::string aggregate = "{\"id\":\"" + json_escape(id) + "\",\"output\":[";
-    bool first = true;
-    for (const auto &[_, item] : done) {
-      if (!first)
-        aggregate += ',';
-      first = false;
-      aggregate += json_dump(item);
-    }
-    aggregate += "]}";
-    return parse_api_response(aggregate, false, err);
   }
   std::optional<std::string> post(const std::string &path, const std::string &body, std::string &err,
                                   const std::function<void()> &tick = {}, bool watch = false) const {

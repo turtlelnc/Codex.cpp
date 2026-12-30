@@ -40,6 +40,25 @@
           !read("docs/a.txt") &&
           permissions.manage("audit").find("fixture contents") == std::string::npos,
           "Established readers observe revocation and audit omits contents");
+
+    // Seed a readable state just below the byte limit, with fewer than 256 entries.
+    const auto store = own_auth_path().parent_path() / "isolated-plugin-permissions";
+    const auto large = native_web::arr({plugin_object({{"scope",plugin_string(std::string(1024 * 1024 - 64, 'x'))}})});
+    native_web::atomic_save(store / "audit.json", large);
+    check(!read("docs/a.txt") && permissions.manage("audit").find("deny") != std::string::npos,
+          "Large audit history rotates before it becomes unreadable");
+    auto grants = *listing->get("persistent");
+    auto &grant = grants.items.front();
+    grant.fields["scope"] = plugin_string("unrelated");
+    const auto padding = 1024 * 1024 - 64 - json_dump(grants).size();
+    grant.fields["scope"].value.append(padding, 'x');
+    native_web::atomic_save(store / "grants.json", grants);
+    bool refused = false;
+    try { read("docs/a.txt", choose(Decision::PersistentFile)); }
+    catch (const std::runtime_error&) { refused = true; }
+    check(refused && !read("docs/a.txt") &&
+          native_web::read_bytes(store / "grants.json") == json_dump(grants),
+          "Oversized persistent grant preserves readable state and does not authorize access");
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     check(false, "Plugin permission lifecycle");

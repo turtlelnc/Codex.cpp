@@ -2,7 +2,7 @@
 // turns; short transactions make replacing the context atomic for readers.
 #include <sqlite3.h>
 class SqliteSessionStore final : public SessionStore {
-  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{nullptr, sqlite3_close};
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)> db{nullptr, sqlite3_close_v2};
   using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
   void check(int rc) const {
     if (rc != SQLITE_OK)
@@ -25,34 +25,45 @@ class SqliteSessionStore final : public SessionStore {
       check(rc);
     return false;
   }
-  std::string read(const fs::path &path, bool tail_only) const {
-    auto stmt = prepare(tail_only ? "SELECT bytes FROM entries WHERE stream=? ORDER BY seq DESC"
-                                  : "SELECT bytes FROM entries WHERE stream=? ORDER BY seq",
-                        path);
-    std::string data;
-    while (row(stmt)) {
-      const auto size = sqlite3_column_bytes(stmt.get(), 0);
-      if (!size)
-        continue;
-      auto bytes = static_cast<const char *>(sqlite3_column_blob(stmt.get(), 0));
-      if (!bytes)
-        throw std::runtime_error("Missing SQLite journal data");
-      if (tail_only) {
-        auto take = std::min<size_t>(size, transcript_tail_limit - data.size());
-        data.insert(0, bytes + size - take, take);
-        if (data.size() == transcript_tail_limit)
-          break;
-      } else
-        data.append(bytes, size);
+  class JournalBuffer final : public std::streambuf {
+    Statement stmt;
+    bool finished = false;
+
+    int_type underflow() override {
+      if (finished)
+        return traits_type::eof();
+      for (;;) {
+        const int rc = sqlite3_step(stmt.get());
+        if (rc == SQLITE_DONE) {
+          finished = true;
+          setg(nullptr, nullptr, nullptr);
+          return traits_type::eof();
+        }
+        if (rc != SQLITE_ROW)
+          throw std::runtime_error(std::string("SQLite journal: ") + sqlite3_errstr(rc));
+        const auto *bytes = static_cast<const char *>(sqlite3_column_blob(stmt.get(), 0));
+        const int size = sqlite3_column_bytes(stmt.get(), 0);
+        if (size > 0) {
+          // SQLite owns these bytes until the next step. The get area is read-only.
+          auto *begin = const_cast<char *>(bytes);
+          setg(begin, begin, begin + size);
+          return traits_type::to_int_type(*begin);
+        }
+      }
     }
-    if (tail_only) {
-      size_t i = 0;
-      while (i < data.size() && (static_cast<unsigned char>(data[i]) & 0xc0) == 0x80)
-        ++i;
-      data.erase(0, i);
+
+  public:
+    explicit JournalBuffer(Statement input) : stmt(std::move(input)) {}
+  };
+  class JournalStream final : public std::istream {
+    JournalBuffer buffer;
+
+  public:
+    explicit JournalStream(Statement input) : std::istream(nullptr), buffer(std::move(input)) {
+      rdbuf(&buffer);
+      exceptions(std::ios::badbit);
     }
-    return data;
-  }
+  };
 
 public:
   explicit SqliteSessionStore(const fs::path &path) {
@@ -77,8 +88,8 @@ public:
       row(stmt);
       if (items.items.empty())
         append(path, "");
-      for (auto &item : items.items)
-        append(path, item.str() + "\n");
+      for (const auto &item : items.items)
+        append(path, item.value + "\n");
       exec("COMMIT");
     } catch (...) {
       sqlite3_exec(db.get(), "ROLLBACK", nullptr, nullptr, nullptr);
@@ -89,9 +100,27 @@ public:
     return row(prepare("SELECT 1 FROM entries WHERE stream=? LIMIT 1", path));
   }
   std::unique_ptr<std::istream> open(const fs::path &path) const override {
-    return std::make_unique<std::istringstream>(read(path, false));
+    return std::make_unique<JournalStream>(
+        prepare("SELECT bytes FROM entries WHERE stream=? ORDER BY seq", path));
   }
-  std::string tail(const fs::path &path) const override { return read(path, true); }
+  std::string tail(const fs::path &path) const override {
+    auto stmt = prepare("SELECT bytes FROM entries WHERE stream=? ORDER BY seq DESC", path);
+    std::string data(transcript_tail_limit, '\0');
+    size_t start = data.size();
+    while (start > 0 && row(stmt)) {
+      const auto *bytes = static_cast<const char *>(sqlite3_column_blob(stmt.get(), 0));
+      const int size = sqlite3_column_bytes(stmt.get(), 0);
+      if (size == 0)
+        continue;
+      const auto take = std::min<size_t>(size, start);
+      start -= take;
+      data.replace(start, take, bytes + size - take, take);
+    }
+    while (start < data.size() && (static_cast<unsigned char>(data[start]) & 0xc0) == 0x80)
+      ++start;
+    data.erase(0, start);
+    return data;
+  }
   void list() const {
     auto stmt =
         prepare("SELECT stream FROM entries WHERE stream GLOB ? GROUP BY stream ORDER BY max(seq) DESC",

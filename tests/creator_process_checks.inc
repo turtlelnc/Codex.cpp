@@ -8,6 +8,38 @@ static int creator_process_checks(const fs::path& root){
   PluginBuildTool builder;
   check(builder.is_shell(),"Build uses command approval, not only file-write approval");
   check(builder.execute("{\"path\":\"missing\"}",root,SandboxMode::ReadOnly,{},false).exit_code==126,"Build cannot write under read-only policy");
+  {
+    ManagedProcess process;
+    ProcessPolicy probe;
+    probe.role = ProcessRole::Probe;
+    probe.unsafe = true;
+    std::string error;
+    const auto command = shell_argv("echo managed-process");
+    for (int run = 0; run < 2; ++run) {
+      if (!process.start(command, probe, error, true)) {
+        check(false, ("Managed process starts: " + error).c_str());
+        break;
+      }
+      const auto scratch = process.scratch;
+      check(!process.start(command, probe, error) && process.scratch == scratch,
+            "A second start preserves the active process");
+      process.close_input();
+      std::string output;
+      char bytes[128];
+      int count = 0;
+      for (int attempt = 0; attempt < 30; ++attempt) {
+        count = process.receive(bytes, sizeof bytes, 100);
+        if (count < 0)
+          break;
+        if (count > 0)
+          output.append(bytes, static_cast<size_t>(count));
+      }
+      check(count == -1 && output.find("managed-process") != std::string::npos && process.wait() == 0,
+            "Start and restart both deliver output, EOF and the current exit status");
+      process.stop();
+      check(!fs::exists(scratch), "Managed process stop releases its scratch directory");
+    }
+  }
 #if defined(_WIN32)
   check(creator_process({"cmd.exe"},policy,1,{},false).exit_code==126,"Creator fails closed without Windows AppContainer");
 #else

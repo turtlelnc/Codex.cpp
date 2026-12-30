@@ -40,6 +40,11 @@ const provider = http.createServer(async (req,res) => {
           function:{name:call.name,arguments:call.arguments}}]};
     res.end(JSON.stringify({choices:[{message}]}));
   } else {
+    if(body.model==='lead' && body.input.at(-1).role==='user'
+       && body.input.at(-1).content.includes('duplicate-call-fixture')){
+      res.end(JSON.stringify({output:[delegate('duplicate','left'),delegate('duplicate','right')]}));
+      return;
+    }
     const output=body.model==='lead' && body.input.at(-1).role==='user' && body.tools?.some(t=>t.name==='subagent')
       ? [delegate('call-'+calls.length,'reviewer')]
       : [{type:'message',role:'assistant',content:[{type:'output_text',text:body.model==='left'?'{"approved":true}':'done '+body.model}]}];
@@ -140,13 +145,34 @@ async function wait(fn) {
   assert.deepEqual(outputs.map(o=>o.agent),['left','right']);
   const events=(await rpc('snapshot')).events.filter(e=>e.type==='task.state'&&e.payload.status==='completed');
   assert(events.some(e=>e.payload.agent==='left'&&e.payload.requests===1));
+  const unavailable=structuredClone(fan);
+  unavailable.agents.find(n=>n.id==='right').provider='missing-provider';
+  await rpc('preferences_save',{agent_group:unavailable});
+  const missingStart=calls.length;
+  await send('partial fanout');
+  assert.deepEqual(calls.slice(missingStart).map(c=>c.body.model),['lead','left','lead']);
+  const partial=JSON.parse(calls.at(-1).body.input.at(-1).output);
+  assert.deepEqual(partial.map(r=>r.exit_code),[0,2]);
+  assert.match(partial[1].output,/Unknown SubAgent provider/);
+  const taskEvents=(await rpc('snapshot')).events.filter(e=>e.type==='task.state');
+  const unavailableTask=taskEvents.find(e=>e.payload.agent==='right'&&e.payload.status==='queued');
+  assert(taskEvents.some(e=>e.payload.id===unavailableTask.payload.id&&e.payload.status==='failed'));
+  await rpc('preferences_save',{agent_group:fan});
+  const malformedStart=calls.length;
+  await rpc('send',{text:'duplicate-call-fixture',request_id:'duplicate-call-fixture'});
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  const malformed=await rpc('snapshot');
+  assert.match(malformed.error,/duplicate tool call ID/);
+  assert.deepEqual(calls.slice(malformedStart).map(c=>c.body.model),['lead']);
+  assert.deepEqual(malformed.events.filter(e=>e.type==='turn.completed').map(e=>e.payload.status),['error']);
   hold=true;
+  const controlStart=calls.length;
   await rpc('send',{text:'controls',request_id:'controls'});
   let snapshot, running;
   await wait(async()=>{
     snapshot=await rpc('snapshot');
     running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
-    return running.length===2;
+    return running.length===2 && calls.slice(controlStart).filter(c=>['left','right'].includes(c.body.model)).length===2;
   });
   const control=(agent,action,session=snapshot.session_id,status=200)=>rpc('task_control',{
     action,task_id:running.find(t=>t.agent===agent).id,expected_session:session
@@ -155,9 +181,9 @@ async function wait(fn) {
   await control('left','pause');
   await control('right','cancel');
   await control('right','resume',snapshot.session_id,400);
-  hold=false;
   await wait(async()=> (await rpc('snapshot')).events.some(e=>e.type==='task.state'&&e.payload.status==='cancelled'));
   assert.equal((await rpc('snapshot')).busy,true);
+  hold=false;
   await control('left','resume');
   await wait(async()=> !(await rpc('snapshot')).busy);
   const reports=JSON.parse(calls.at(-1).body.input.at(-1).output);
@@ -169,10 +195,13 @@ async function wait(fn) {
   await wait(async()=>{
     snapshot=await rpc('snapshot');
     running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
-    return running.length===2;
+    return running.length===2 && calls.slice(retryStart).filter(c=>['left','right'].includes(c.body.model)).length===2;
   });
   await control('left','retry');
+  await control('left','pause');
+  await control('left','resume');
   await control('left','retry',snapshot.session_id,400);
+  await wait(async()=>calls.slice(retryStart).filter(c=>c.body.model==='left').length===2);
   hold=false;
   await wait(async()=>!(await rpc('snapshot')).busy);
   assert.equal(calls.slice(retryStart).filter(c=>c.body.model==='left').length,2);

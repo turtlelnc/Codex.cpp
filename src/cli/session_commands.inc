@@ -54,14 +54,12 @@ static bool delete_session_files(const Session &s, std::string &err) {
   }
   return true;
 }
-static std::string clipboard_copy(const std::string &text) {
-  const fs::path tmp = temp_path("codex-cpp-clipboard");
-  {
-    std::ofstream f(tmp, std::ios::binary);
-    if (!f)
-      return "cannot create clipboard temp file";
-    f << text;
-  }
+static std::string clipboard_copy(const std::string &text) try {
+  const TemporaryFile file(temp_path("codex-cpp-clipboard"));
+  const auto &tmp = file.path;
+  std::string error;
+  if (!write_all(tmp, text, error))
+    return error;
 #if defined(_WIN32)
   const std::string cmd = "type " + shell_quote(tmp.string()) + " | clip";
 #elif defined(__APPLE__)
@@ -74,9 +72,9 @@ static std::string clipboard_copy(const std::string &text) {
   ProcessPolicy clipboard_policy;
   clipboard_policy.role = ProcessRole::Clipboard;
   CommandResult r = run_capture(cmd, 4096, clipboard_policy);
-  std::error_code ec;
-  fs::remove(tmp, ec);
   return r.exit_code == 0 ? std::string() : "clipboard command failed";
+} catch (const std::exception &e) {
+  return e.what();
 }
 struct CodeBlock {
   std::string lang, text;

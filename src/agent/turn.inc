@@ -182,7 +182,19 @@ private:
     struct PluginTurnScope {
       const fs::path &root;
       std::string &status;
+      Session &session;
+      bool started = false, finished = false;
+      void complete(const std::string &payload) {
+        session.emit(EventKind::TurnCompleted, payload);
+        finished = true;
+      }
       ~PluginTurnScope() {
+        if (started && !finished) {
+          try {
+            complete("{\"status\":\"" + status + "\"}");
+          } catch (...) {
+          }
+        }
         plugins.event("turn.completed", root, "",
                       status == "completed"     ? 0
                       : status == "interrupted" ? 130
@@ -190,7 +202,7 @@ private:
                                                 : 3,
                       status);
       }
-    } plugin_turn_scope{opt.root, plugin_turn_status};
+    } plugin_turn_scope{opt.root, plugin_turn_status, session};
     BusyInputScope input_scope(frontend, tui);
     const auto pending = session.pending_turn();
     RuntimePolicy turn_policy = opt.policy;
@@ -275,25 +287,25 @@ private:
     plugins.event("turn.started", opt.root);
     session.emit(EventKind::TurnStarted, "{\"task\":\"" + json_escape(user_prompt) + "\",\"sandbox\":\"" +
                                              sandbox_name(turn_policy.sandbox) + "\"}");
+    plugin_turn_scope.started = true;
     conversation.pending_images.clear();
-    if(workflow){
-      try {
-        agent_group::FlowRun flow{group,turn_policy,lead,{}};
-        auto answer=flow.run(user_prompt);
-        if(!session.record_item(json_dump(plugin_object({{"role",plugin_string("assistant")},{"content",plugin_string(answer)}}))) ||
-          !session.append_transcript("\n[assistant final]\n"+answer+"\n"))
-          throw std::runtime_error("Cannot save workflow result");
-        conversation.last_assistant=answer;
-        if(tui) tui->stream_assistant(answer);
-        else std::cout<<answer<<'\n';
-        if(frontend && frontend->active) frontend->event("assistant.final",json_dump(plugin_object({{"text",plugin_string(answer)}})));
-        plugin_turn_status="completed";
-        session.emit(EventKind::TurnCompleted,R"({"status":"completed"})");
-        return 0;
-      } catch(...) {
-        session.emit(EventKind::TurnCompleted,R"({"status":"error"})");
-        throw;
-      }
+    if (workflow) {
+      agent_group::FlowRun flow{group, turn_policy, lead, {}};
+      auto answer = flow.run(user_prompt);
+      if (!session.record_item(json_dump(plugin_object(
+              {{"role", plugin_string("assistant")}, {"content", plugin_string(answer)}}))) ||
+          !session.append_transcript("\n[assistant final]\n" + answer + "\n"))
+        throw std::runtime_error("Cannot save workflow result");
+      conversation.last_assistant = answer;
+      if (tui)
+        tui->stream_assistant(answer);
+      else
+        std::cout << answer << '\n';
+      if (frontend && frontend->active)
+        frontend->event("assistant.final", json_dump(plugin_object({{"text", plugin_string(answer)}})));
+      plugin_turn_status = "completed";
+      plugin_turn_scope.complete(R"({"status":"completed"})");
+      return 0;
     }
     for (uint64_t step = 1; !opt.agent_budget.max_steps || step <= *opt.agent_budget.max_steps; ++step) {
 #if !defined(_WIN32)
@@ -377,27 +389,28 @@ private:
         response = api.call_chat(request_input, request_tools, err, show_delta, update_elapsed, bool(tui),
                                  show_reasoning);
       }
-      if (reasoning_received &&
-          !session.record_item("{\"type\":\"codex_reasoning\",\"format\":\"" +
-                               std::string(api.style == ApiStyle::ChatCompletions ? "chat" : "responses") +
-                               "\",\"text\":\"" + json_escape(streamed_reasoning) + "\"}")) {
-        err = "could not save reasoning";
-        return 3;
-      }
-
+      auto save_reasoning = [&](bool replay) {
+        return !reasoning_received ||
+               session.record_item("{\"type\":\"codex_reasoning\",\"format\":\"" +
+                                   std::string(api.style == ApiStyle::ChatCompletions ? "chat" : "responses") +
+                                   "\",\"text\":\"" + json_escape(streamed_reasoning) +
+                                   (replay ? "\"}" : "\",\"replay\":false}"));
+      };
 #if !defined(_WIN32)
       if (tui_interrupt_requested) {
+        save_reasoning(false);
         plugin_turn_status = "interrupted";
         return 130;
       }
 #endif
       if (!response) {
+        save_reasoning(false);
         if (!opt.json && !tui && !streamed_text.empty())
           std::cout << '\n';
         if (err == "Interrupted by Esc") {
           session.append_transcript("\n[turn interrupted by user]\n");
           plugin_turn_status = "interrupted";
-          session.emit(EventKind::TurnCompleted, "{\"status\":\"interrupted\"}");
+          plugin_turn_scope.complete("{\"status\":\"interrupted\"}");
           if (tui) {
             if (!streamed_text.empty())
               tui->finish_assistant_stream(streamed_text);
@@ -418,7 +431,12 @@ private:
       }
       agent_group::validate_calls(*response);
       if (opt.no_tools && !response->calls.empty()) {
+        save_reasoning(false);
         session.emit(EventKind::Error, R"({"message":"Tool call refused: tools are disabled"})");
+        return 3;
+      }
+      if (!save_reasoning(!response->calls.empty() || (response->text && !trim(*response->text).empty()))) {
+        err = "could not save reasoning";
         return 3;
       }
       session.emit(EventKind::ModelOutput, "{\"step\":" + std::to_string(step) + ",\"response_id\":\"" +
@@ -431,9 +449,12 @@ private:
           else
             std::cout << '\n';
         }
-        if (response->text && !response->text->empty())
-          session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(*response->text) +
-                              "\"}");
+        if (response->text && (!response->text->empty() || api.style == ApiStyle::ChatCompletions) &&
+            !session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(*response->text) +
+                                 "\"}")) {
+          err = "could not save assistant tool preamble";
+          return 3;
+        }
         for (const auto &c : response->calls)
           if (!session.record_item("{\"type\":\"function_call\",\"call_id\":\"" + json_escape(c.call_id) +
                                    "\",\"name\":\"" + json_escape(c.name) + "\",\"arguments\":\"" +
@@ -492,7 +513,7 @@ private:
             if (!save_observations())
               return 3;
             plugin_turn_status = "interrupted";
-            session.emit(EventKind::TurnCompleted, "{\"status\":\"interrupted\"}");
+            plugin_turn_scope.complete("{\"status\":\"interrupted\"}");
             if (tui) {
               tui->add_system("Interrupted.");
               tui->render();
@@ -546,7 +567,7 @@ private:
         const std::string answer = trim(*response->text);
         conversation.last_assistant = answer;
         session.append_transcript("\n[assistant final]\n" + answer + "\n");
-        if (!session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(answer) + "\"}")) {
+        if (!session.record_item("{\"role\":\"assistant\",\"content\":\"" + json_escape(*response->text) + "\"}")) {
           err = "could not save assistant response";
           return 3;
         }
@@ -570,14 +591,13 @@ private:
         if (steering > 0)
           continue;
         plugin_turn_status = "completed";
-        session.emit(EventKind::TurnCompleted,
-                     "{\"status\":\"completed\",\"steps\":" + std::to_string(step) + "}");
+        plugin_turn_scope.complete("{\"status\":\"completed\",\"steps\":" + std::to_string(step) + "}");
         return 0;
       }
       session.append_transcript("\n[system]\nModel returned neither text nor a function call.\n");
     }
     plugin_turn_status = "max_steps";
-    session.emit(EventKind::TurnCompleted, "{\"status\":\"max_steps\"}");
+    plugin_turn_scope.complete("{\"status\":\"max_steps\"}");
     if (tui) {
       tui->add_error("stopped after maximum agent steps");
       tui->render();

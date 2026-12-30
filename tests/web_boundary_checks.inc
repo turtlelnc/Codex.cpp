@@ -8,6 +8,24 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
     char name[]="boundary-test";char* args[]={name,nullptr};std::string why;
     auto parsed=parse_options(1,args,why);require(bool(parsed),why);Options initial=*parsed;
     if(subset=="all"||subset=="access"){
+      const auto broken = root / "startup-recovery";
+      private_dir(broken);
+      atomic_save(broken / "server.json", arr());
+      bool invalid = false;
+      try { HostedService rejected(broken, initial); }
+      catch (const std::runtime_error &) { invalid = true; }
+      require(invalid, "Malformed server state accepted");
+      atomic_save(broken / "server.json", obj());
+      { HostedService recovered(broken, initial); }
+#if !defined(_WIN32)
+      int pair[2];
+      require(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "Cannot create socket fixture");
+      ScopedSocket sender(pair[0]), receiver(pair[1]);
+      ScopedSocket high(::fcntl(receiver.fd, F_DUPFD, FD_SETSIZE));
+      const auto input = high.fd == invalid_socket ? receiver.fd : high.fd;
+      require(!socket_readable(input, 0) && send_all(sender.fd, "x") && socket_readable(input, 1000),
+              "HTTP socket readiness check failed");
+#endif
       HostedService service(root/"hosted",initial);service.binary=executable(name);
       for(const auto& user:{"owner","member","outsider"})service.add_user(user);
       service.database.fields["projects"].fields["fixture"]=obj({{"owner",str("owner")},{"members",arr({str("owner"),str("member")})}});
@@ -61,6 +79,8 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
       {
         App app(workspace, executable(name), root/"failed-start-home", initial, true);
         const auto request = obj({{"op",str("send")},{"text",str("retry fixture")},{"request_id",str("retry-fixture")}});
+        app.task_owner = "previous-owner";
+        app.task_controls.fields["previous-task"] = obj({{"retry", boolean(true)}});
         const auto state_path = app.state_path;
         app.state_path = state_path/"unwritable";
         fs::create_directories(app.state_path);
@@ -68,6 +88,8 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
         try { app.rpc(request); } catch (const std::exception&) { rejected = true; }
         require(rejected && !app.busy && app.messages.items.empty() && !app.submissions.get("retry-fixture"),
                 "Failed startup persistence left a task or duplicate request behind");
+        for (const auto &entry : fs::directory_iterator(state_path))
+          require(entry.path() == app.state_path, "Failed launch left a temporary state file");
         app.state_path = state_path;
         fs::remove_all(state_path);
         app.binary = workspace/"missing-agent";
@@ -81,11 +103,16 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
         require(rejected && !app.busy && !app.submissions.get("retry-fixture") &&
                 !field(read_json(app.state_path), "submissions", obj()).get("retry-fixture"),
                 "Failed child launch consumed the request ID");
+        require(app.task_channel.empty() && app.task_owner == "previous-owner" &&
+                    flag(field(app.task_controls, "previous-task"), "retry"),
+                "Rejected launch replaced task control state");
 #if !defined(_WIN32)
         app.binary = "/usr/bin/true";
         auto retry = app.rpc(request);
         require(flag(retry,"submitted") && !flag(retry,"duplicate"), "Failed request could not be retried");
         app.finish();
+        require(app.task_controls.fields.empty() && app.task_channel.empty(),
+                "Successful retry did not reset task control state");
 #endif
         auto argv = app.agent_args("", false);
         require(std::find(argv.begin(), argv.end(), "auto") != argv.end() && !app.options.carry_reasoning,

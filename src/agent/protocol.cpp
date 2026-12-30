@@ -1,4 +1,6 @@
 #include "protocol.hpp"
+#include <charconv>
+#include <sstream>
 #include <stdexcept>
 
 // Preserve an explicit empty text delta and append subsequent chunks in place.
@@ -62,6 +64,68 @@ std::optional<ApiResponse> parse_api_response(const std::string &raw, bool chat,
   return out;
 }
 
+static bool parse_stream_index(const Json &value, size_t &index) {
+  if (value.kind != Json::Other)
+    return false;
+  const char *end = value.value.data() + value.value.size();
+  const auto parsed = std::from_chars(value.value.data(), end, index);
+  return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+std::optional<ApiResponse> parse_codex_stream(const std::string &raw, std::string &err) {
+  std::map<size_t, Json> done;
+  std::string id;
+  bool completed = false;
+  std::istringstream lines(raw);
+  std::string line;
+  while (std::getline(lines, line)) {
+    if (line.rfind("data:", 0) != 0)
+      continue;
+    auto evt = parse_json(line.substr(5));
+    if (!evt)
+      continue;
+    auto type = evt->get("type");
+    if (!type)
+      continue;
+    if (type->str() == "response.output_item.done") {
+      auto item = evt->get("item");
+      if (!item)
+        continue;
+      auto idx = evt->get("output_index");
+      size_t index = done.size();
+      if (idx && !parse_stream_index(*idx, index))
+        continue;
+      done[index] = *item;
+    } else if (type->str() == "response.completed") {
+      completed = true;
+      if (auto resp = evt->get("response")) {
+        if (auto x = resp->get("id"))
+          id = x->str();
+        if (auto out = resp->get("output"); out && out->kind == Json::Array)
+          for (size_t i = 0; i < out->items.size(); ++i)
+            done[i] = out->items[i];
+      }
+    } else if (type->str() == "response.failed") {
+      err = "Codex backend reported a failed response";
+      return {};
+    }
+  }
+  if (!completed) {
+    err = "Codex stream ended before response.completed";
+    return {};
+  }
+  std::string aggregate = "{\"id\":\"" + json_escape(id) + "\",\"output\":[";
+  bool first = true;
+  for (const auto &[_, item] : done) {
+    if (!first)
+      aggregate += ',';
+    first = false;
+    aggregate += json_dump(item);
+  }
+  aggregate += "]}";
+  return parse_api_response(aggregate, false, err);
+}
+
 void ChatStreamDecoder::event() {
   if (data.empty())
     return;
@@ -110,14 +174,8 @@ void ChatStreamDecoder::event() {
           error = "Missing streamed tool index";
           continue;
         }
-        int n;
-        try {
-          n = std::stoi(idx->value);
-        } catch (...) {
-          error = "Invalid streamed tool index";
-          continue;
-        }
-        if (n < 0 || n > 1024) {
+        size_t n;
+        if (!parse_stream_index(*idx, n) || n > 1024) {
           error = "Invalid streamed tool index";
           continue;
         }

@@ -7,6 +7,31 @@ using Socket = int;
 constexpr Socket invalid_socket = -1;
 void close_socket(Socket fd) { ::close(fd); }
 #endif
+struct ScopedSocket {
+  Socket fd;
+  explicit ScopedSocket(Socket value) : fd(value) {}
+  ScopedSocket(const ScopedSocket &) = delete;
+  ScopedSocket &operator=(const ScopedSocket &) = delete;
+  ~ScopedSocket() { if (fd != invalid_socket) close_socket(fd); }
+};
+static bool socket_readable(Socket fd, int milliseconds) {
+#if defined(_WIN32)
+  fd_set readers;
+  FD_ZERO(&readers);
+  FD_SET(fd, &readers);
+  timeval tick{milliseconds / 1000, (milliseconds % 1000) * 1000};
+  const int ready = ::select(0, &readers, nullptr, nullptr, &tick);
+  if (ready == SOCKET_ERROR && WSAGetLastError() == WSAEINTR) return false;
+#else
+  // A valid descriptor can exceed FD_SETSIZE in a long-lived process.
+  pollfd reader{fd, POLLIN, 0};
+  const int ready = ::poll(&reader, 1, milliseconds);
+  if (ready < 0 && errno == EINTR) return false;
+  require(!(reader.revents & POLLNVAL), "Invalid HTTP socket");
+#endif
+  require(ready >= 0, "Cannot wait for HTTP socket");
+  return ready > 0;
+}
 struct Request {
   std::string method, path, body;
   std::map<std::string, std::string> headers;
@@ -49,14 +74,8 @@ Request request(Socket fd) {
     for (;;) {
       require(!stopping_service, "Service is stopping");
       require(std::chrono::steady_clock::now() < deadline, "HTTP request deadline exceeded");
-      fd_set readers;
-      FD_ZERO(&readers);
-      FD_SET(fd, &readers);
-      timeval tick{0, 100000};
-      const int ready = ::select(static_cast<int>(fd) + 1, &readers, nullptr, nullptr, &tick);
-      if (ready > 0)
+      if (socket_readable(fd, 100))
         break;
-      require(ready >= 0, "Cannot wait for HTTP request");
     }
     return ::recv(fd, bytes, static_cast<int>(size), 0);
   };

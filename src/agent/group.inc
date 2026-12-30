@@ -300,10 +300,8 @@ struct Workflow {
       if (!worker && tui)
         tui->render(label);
     };
-    if (!worker)
-      tick();
     for (int step = 0; step < 12; ++step) {
-
+      tick();
       std::string error, reasoning;
       bool has_reasoning = false;
       auto collect = [&](const std::string &delta) {

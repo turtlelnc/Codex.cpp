@@ -11,9 +11,10 @@ ToolResult read_file_result(const fs::path &p, size_t limit) {
   std::string s(limit, '\0');
   f.read(s.data(), static_cast<std::streamsize>(limit));
   s.resize(static_cast<size_t>(f.gcount()));
+  const bool truncated = f && f.peek() != std::char_traits<char>::eof();
   if (f.bad())
     return {2, "ERROR: cannot read " + p.string()};
-  if (!f.eof())
+  if (truncated)
     s += "\n[truncated]";
   return {0, std::move(s)};
 }
@@ -22,12 +23,17 @@ bool write_all(const fs::path &p, const std::string &data, std::string &err) {
   std::error_code ec;
   if (!p.parent_path().empty())
     fs::create_directories(p.parent_path(), ec);
+  if (ec) {
+    err = "cannot create parent directory for " + p.string() + ": " + ec.message();
+    return false;
+  }
   std::ofstream f(p, std::ios::binary | std::ios::trunc);
   if (!f) {
     err = "cannot write " + p.string();
     return false;
   }
   f << data;
+  f.close();
   if (!f) {
     err = "write failed " + p.string();
     return false;

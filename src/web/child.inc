@@ -33,7 +33,17 @@ struct Child {
     vars["GIT_TERMINAL_PROMPT"] = "0";
 #if defined(_WIN32)
     SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
-    HANDLE ci = nullptr, co = nullptr;
+    struct LaunchHandles {
+      HANDLE ci = nullptr, co = nullptr, quiet = INVALID_HANDLE_VALUE;
+      ~LaunchHandles() {
+        if (ci) CloseHandle(ci);
+        if (co) CloseHandle(co);
+        if (quiet != INVALID_HANDLE_VALUE) CloseHandle(quiet);
+      }
+    } handles;
+    auto &ci = handles.ci;
+    auto &co = handles.co;
+    auto &quiet = handles.quiet;
     require(CreatePipe(&ci, &input, &inherit, 65536) && CreatePipe(&output, &co, &inherit, 65536),
             "Cannot create child pipes");
     SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0);
@@ -62,7 +72,7 @@ struct Child {
       environment += L'\0';
     }
     environment += L'\0';
-    HANDLE quiet = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+    quiet = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
                                OPEN_EXISTING, 0, nullptr);
     require(quiet != INVALID_HANDLE_VALUE, "Cannot redirect child diagnostics");
     STARTUPINFOEXW startup{};
@@ -91,14 +101,16 @@ struct Child {
                               EXTENDED_STARTUPINFO_PRESENT,
                           environment.data(), nullptr, &startup.StartupInfo, &pi);
     DeleteProcThreadAttributeList(startup.lpAttributeList);
-    CloseHandle(ci);
-    CloseHandle(co);
-    CloseHandle(quiet);
     require(good, "Cannot start native child");
     process = pi.hProcess;
-    require(AssignProcessToJobObject(job, process) != 0, "Cannot assign child lifetime group");
-    ResumeThread(pi.hThread);
+    const bool assigned = AssignProcessToJobObject(job, process) != 0;
+    const bool resumed = assigned && ResumeThread(pi.hThread) != static_cast<DWORD>(-1);
     CloseHandle(pi.hThread);
+    // A suspended process outside the job survives closing the job handle.
+    if (!resumed) {
+      TerminateProcess(process, 130);
+      throw std::runtime_error(assigned ? "Cannot resume native child" : "Cannot assign child lifetime group");
+    }
 
 #else
     int in[2], out[2];
@@ -157,7 +169,10 @@ struct Child {
     status = static_cast<int>(code);
 #else
     int result = 0;
-    auto got = waitpid(pid, &result, WNOHANG);
+    pid_t got;
+    do {
+      got = ::waitpid(pid, &result, WNOHANG);
+    } while (got < 0 && errno == EINTR);
     if (got == 0)
       return true;
     if (got < 0) {
@@ -178,7 +193,10 @@ struct Child {
       return {};
     return std::string(data, n);
 #else
-    auto n = ::read(output, data, sizeof data);
+    ssize_t n;
+    do {
+      n = ::read(output, data, sizeof data);
+    } while (n < 0 && errno == EINTR);
     return n > 0 ? std::string(data, static_cast<size_t>(n)) : "";
 #endif
   }
@@ -217,7 +235,7 @@ struct Child {
     if (pid > 0 && !ended) {
       ::kill(-pid, SIGKILL);
       int code = 0;
-      ::waitpid(pid, &code, 0);
+      while (::waitpid(pid, &code, 0) < 0 && errno == EINTR) {}
       ended = true;
       status = 130;
     }

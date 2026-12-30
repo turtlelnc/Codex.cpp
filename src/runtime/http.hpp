@@ -10,6 +10,7 @@ std::string browser_origin(std::string value);
 struct WebReply {
   long status = 0;
   std::string body, error;
+  // Lowercase field names from the final response header block.
   std::map<std::string, std::string> headers;
 };
 WebReply native_http(const std::string &url, const std::string &body, const std::vector<std::string> &headers,

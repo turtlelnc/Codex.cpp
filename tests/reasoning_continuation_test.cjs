@@ -40,9 +40,32 @@ async function stop() {
       count++;
       res.setHeader('Content-Type', 'application/json');
       let message;
-      if (mode === 'tools') {
+      if (mode === 'empty-preamble') {
+        if (count === 1)
+          message = { role: 'assistant', content: '', reasoning_content: 'Reasoning from an empty reply.' };
+        else if (count === 2)
+          message = {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{
+              id: 'empty-preamble-tool',
+              type: 'function',
+              function: { name: 'read_file', arguments: '{"path":"read.txt"}' },
+            }],
+          };
+        else {
+          const toolRequest = body.messages.find((m) => m.tool_calls);
+          assert.equal(toolRequest.content, '');
+          assert.equal(toolRequest.reasoning_content, undefined);
+          const toolResult = body.messages.find((m) => m.role === 'tool');
+          assert.equal(toolResult.tool_call_id, toolRequest.tool_calls[0].id);
+          assert.match(toolResult.content, /source content/);
+          message = { role: 'assistant', content: 'EMPTY_PREAMBLE_DONE' };
+        }
+      } else if (mode === 'tools') {
         assert(body.tools?.length);
-        if(count===1)message={role:"assistant",content:"INITIAL_HELLO",reasoning_content:""};
+        if (count === 1)
+          message = { role: 'assistant', content: '  INITIAL_HELLO\n', reasoning_content: '' };
         else if (count === 2)
           message = {
             role: 'assistant',
@@ -77,6 +100,7 @@ async function stop() {
             return;
           }
           assert.equal(assistants.filter((m) => m.content === 'Read before answering.').length, 1);
+          assert(assistants.some((m) => m.content === '  INITIAL_HELLO\n'));
           if (count === 4)
             assert(
               assistants.some(
@@ -152,6 +176,12 @@ async function stop() {
     await wait(() => log.includes('SECOND_DONE'));
     await stop();
     assert.equal(count, 4);
+    mode = 'empty-preamble';
+    await start();
+    child.stdin.write('read the fixture\n');
+    await wait(() => log.includes('EMPTY_PREAMBLE_DONE'));
+    await stop();
+    assert.equal(count, 3);
     for (const policy of ['auto', 'always']) {
       mode = policy;
       await start(['--no-tools', '--carry-reasoning', policy]);
