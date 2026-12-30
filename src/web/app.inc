@@ -36,7 +36,7 @@ struct App {
   std::string sid, error, draft, reasoning_draft, permission = "workspace", active = "codex", pending_id;
   J model_activity = obj(), task_controls = obj();
   std::string task_owner, task_channel;
-  std::set<std::string> active_tasks, retried_tasks;
+  std::set<std::string> active_tasks;
   J pending, events = arr(), messages = arr(), submissions = obj(),
              registry = obj({{"providers", arr()}, {"active", str("codex")}});
   Options options;
@@ -860,7 +860,6 @@ struct App {
     task_owner = std::move(next_owner);
     task_controls = obj();
     active_tasks.clear();
-    retried_tasks.clear();
     stopping = false;
     events = arr();
     pending = J{};
@@ -1117,14 +1116,16 @@ struct App {
                   (action == "cancel" || action == "pause" || action == "resume" || action == "retry"),
               "Invalid task action");
       require(active_tasks.count(id), "Task finished or unavailable");
-      require(text(task_controls, id) != "cancel", "Cancellation already requested");
-      require(action != "retry" || !retried_tasks.count(id), "Only one manual retry per task");
+      auto control = field(task_controls, id, obj());
+      require(text(control, "action") != "cancel", "Cancellation already requested");
+      require(action != "retry" || !flag(control, "retry"), "Only one manual retry per task");
+      control.fields["action"] = str(action);
+      if (action == "retry")
+        control.fields["retry"] = boolean(true);
       auto next = task_controls;
-      next.fields[id] = str(action);
+      next.fields[id] = std::move(control);
       atomic_save(auth_home / ("task-" + task_channel + ".json"), next);
       task_controls = std::move(next);
-      if (action == "retry")
-        retried_tasks.insert(id);
       return obj({{"action", str(action)}});
     }
     if (op == "stop") {

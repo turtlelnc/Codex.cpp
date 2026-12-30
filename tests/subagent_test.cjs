@@ -166,12 +166,13 @@ async function wait(fn) {
   assert.deepEqual(calls.slice(malformedStart).map(c=>c.body.model),['lead']);
   assert.deepEqual(malformed.events.filter(e=>e.type==='turn.completed').map(e=>e.payload.status),['error']);
   hold=true;
+  const controlStart=calls.length;
   await rpc('send',{text:'controls',request_id:'controls'});
   let snapshot, running;
   await wait(async()=>{
     snapshot=await rpc('snapshot');
     running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
-    return running.length===2;
+    return running.length===2 && calls.slice(controlStart).filter(c=>['left','right'].includes(c.body.model)).length===2;
   });
   const control=(agent,action,session=snapshot.session_id,status=200)=>rpc('task_control',{
     action,task_id:running.find(t=>t.agent===agent).id,expected_session:session
@@ -180,9 +181,9 @@ async function wait(fn) {
   await control('left','pause');
   await control('right','cancel');
   await control('right','resume',snapshot.session_id,400);
-  hold=false;
   await wait(async()=> (await rpc('snapshot')).events.some(e=>e.type==='task.state'&&e.payload.status==='cancelled'));
   assert.equal((await rpc('snapshot')).busy,true);
+  hold=false;
   await control('left','resume');
   await wait(async()=> !(await rpc('snapshot')).busy);
   const reports=JSON.parse(calls.at(-1).body.input.at(-1).output);
@@ -194,10 +195,13 @@ async function wait(fn) {
   await wait(async()=>{
     snapshot=await rpc('snapshot');
     running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
-    return running.length===2;
+    return running.length===2 && calls.slice(retryStart).filter(c=>['left','right'].includes(c.body.model)).length===2;
   });
   await control('left','retry');
+  await control('left','pause');
+  await control('left','resume');
   await control('left','retry',snapshot.session_id,400);
+  await wait(async()=>calls.slice(retryStart).filter(c=>c.body.model==='left').length===2);
   hold=false;
   await wait(async()=>!(await rpc('snapshot')).busy);
   assert.equal(calls.slice(retryStart).filter(c=>c.body.model==='left').length,2);

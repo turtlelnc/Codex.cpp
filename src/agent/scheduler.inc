@@ -106,22 +106,24 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
     ids.push_back(random_id("task"));
     report(ids.back(), j.agent, "queued", Metrics{});
   }
-  auto action = [&](size_t i) {
-    if (!control)
-      return std::string{};
-    auto path = own_auth_path().parent_path() / ("task-" + channel + ".json");
-    return text(read_json(path), ids[i]);
+  const auto control_path = control ? own_auth_path().parent_path() / ("task-" + channel + ".json")
+                                    : fs::path{};
+  auto controls = [&](size_t i) {
+    return field(read_json(control_path), ids[i]);
   };
   HostQueue host;
   auto invoke = [&](size_t i, bool worker) -> ToolResult {
     try {
       bool retried = false;
       for (;;) {
-        auto interrupted = [&](const std::string &command) {
-          return command == "cancel" || (command == "retry" && !retried);
+        auto retry_requested = [&](const J &state) {
+          return flag(state, "retry") && !retried;
+        };
+        auto interrupted = [&](const J &state) {
+          return text(state, "action") == "cancel" || retry_requested(state);
         };
         auto poll = [&]() {
-          if (host.stopped || (worker && control && interrupted(action(i))))
+          if (host.stopped || (worker && control && interrupted(controls(i))))
             throw std::runtime_error("Task interrupted");
         };
         ToolResult result;
@@ -129,7 +131,7 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
           result =
               run(agents.at(jobs[i].agent), jobs[i].task, policy, worker ? &host : nullptr, metrics[i], poll);
         } catch (const std::exception &) {
-          if (!worker || !control || !interrupted(action(i)))
+          if (!worker || !control || !interrupted(controls(i)))
             throw;
           result = {125, "Interrupted by user"};
         }
@@ -137,18 +139,19 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
           return {130, "Interrupted by Esc"};
         if (!worker || !control)
           return result;
-        auto command = action(i);
-        while (command == "pause" && !cancelled && !host.stopped) {
+        auto state = controls(i);
+        while (text(state, "action") == "pause" && !retry_requested(state) &&
+               !cancelled && !host.stopped) {
           std::this_thread::sleep_for(std::chrono::milliseconds(100));
-          command = action(i);
+          state = controls(i);
         }
         if (cancelled)
           return {130, "Interrupted by Esc"};
         if (host.stopped)
           return {2, "Scheduler closed"};
-        if (command == "cancel")
+        if (text(state, "action") == "cancel")
           return {125, "Cancelled by user"};
-        if (command != "retry" || retried)
+        if (!retry_requested(state))
           return result;
         retried = true;
       }

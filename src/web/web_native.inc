@@ -341,7 +341,10 @@ void atomic_save(const fs::path &path, const J &value, size_t limit = std::strin
   }
   if(::fsync(fd)!=0){::close(fd);fs::remove(temporary);throw std::runtime_error("Cannot sync state file");}
   ::close(fd);
-  require(::rename(temporary.c_str(), path.c_str()) == 0, "Cannot replace state");
+  if (::rename(temporary.c_str(), path.c_str()) != 0) {
+    ::unlink(temporary.c_str());
+    throw std::runtime_error("Cannot replace state");
+  }
   int directory = ::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   require(directory >= 0, "Cannot sync state directory");
   int synced = ::fsync(directory);

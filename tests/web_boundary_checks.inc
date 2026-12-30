@@ -62,7 +62,7 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
         App app(workspace, executable(name), root/"failed-start-home", initial, true);
         const auto request = obj({{"op",str("send")},{"text",str("retry fixture")},{"request_id",str("retry-fixture")}});
         app.task_owner = "previous-owner";
-        app.retried_tasks.insert("previous-task");
+        app.task_controls.fields["previous-task"] = obj({{"retry", boolean(true)}});
         const auto state_path = app.state_path;
         app.state_path = state_path/"unwritable";
         fs::create_directories(app.state_path);
@@ -70,6 +70,8 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
         try { app.rpc(request); } catch (const std::exception&) { rejected = true; }
         require(rejected && !app.busy && app.messages.items.empty() && !app.submissions.get("retry-fixture"),
                 "Failed startup persistence left a task or duplicate request behind");
+        for (const auto &entry : fs::directory_iterator(state_path))
+          require(entry.path() == app.state_path, "Failed launch left a temporary state file");
         app.state_path = state_path;
         fs::remove_all(state_path);
         app.binary = workspace/"missing-agent";
@@ -84,14 +86,14 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
                 !field(read_json(app.state_path), "submissions", obj()).get("retry-fixture"),
                 "Failed child launch consumed the request ID");
         require(app.task_channel.empty() && app.task_owner == "previous-owner" &&
-                    app.retried_tasks.count("previous-task"),
+                    flag(field(app.task_controls, "previous-task"), "retry"),
                 "Rejected launch replaced task control state");
 #if !defined(_WIN32)
         app.binary = "/usr/bin/true";
         auto retry = app.rpc(request);
         require(flag(retry,"submitted") && !flag(retry,"duplicate"), "Failed request could not be retried");
         app.finish();
-        require(app.retried_tasks.empty() && app.task_channel.empty(),
+        require(app.task_controls.fields.empty() && app.task_channel.empty(),
                 "Successful retry did not reset task control state");
 #endif
         auto argv = app.agent_args("", false);
