@@ -39,6 +39,29 @@ static int journal_replace_checks(const fs::path& root){
         !restored.record_item(next))
       throw std::runtime_error("Cannot resume and append after two-image record: " + error);
 
+#ifdef CODEX_SQLITE
+    SqliteSessionStore sqlite(root / "streaming.db");
+    const auto stream_path = root / "split-records";
+    sqlite.append(stream_path, "first\nsec");
+    sqlite.append(stream_path, "");
+    sqlite.append(stream_path, "ond\n");
+    auto stream = sqlite.open(stream_path);
+    std::string line;
+    if (!std::getline(*stream, line) || line != "first" ||
+        !std::getline(*stream, line) || line != "second" || std::getline(*stream, line))
+      throw std::runtime_error("SQLite journal streaming did not preserve record boundaries");
+    stream->clear();
+    if (std::getline(*stream, line))
+      throw std::runtime_error("Exhausted SQLite journal reader restarted");
+
+    const auto tail_path = root / "split-transcript";
+    const std::string suffix(transcript_tail_limit - 1, 'x');
+    sqlite.append(tail_path, "prefix\xc3");
+    sqlite.append(tail_path, "\xa9" + suffix);
+    if (sqlite.tail(tail_path) != suffix)
+      throw std::runtime_error("SQLite transcript tail began inside a UTF-8 character");
+#endif
+
     const auto state = root / "large-state.json";
     const auto large_state = plugin_object({{"content", plugin_string(std::string(17 * 1024 * 1024, 'x'))}});
     native_web::atomic_save(state, large_state, native_web::HostedService::database_limit);

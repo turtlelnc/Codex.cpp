@@ -274,8 +274,10 @@ struct App {
             "Linked session journal denied");
     uint64_t size = static_cast<uint64_t>(info.st_size);
 #endif
-    uint64_t offset = tail && size > tail ? size - tail : 0;
-    bool skip = offset != 0;
+    bool skip = tail && size > tail;
+    // Include the preceding byte so a tail that begins on a record boundary
+    // retains that complete record.
+    uint64_t offset = skip ? size - tail - 1 : 0;
     if (tail)
       journal_truncated = skip;
 #if defined(_WIN32)
@@ -304,17 +306,22 @@ struct App {
         break;
       const uint64_t chunk_start = offset;
       offset += static_cast<uint64_t>(n);
-      for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
-        if (buffer[i] == '\n') {
-          if (!skip && !visit(line, line_start))
-            return;
-          line.clear();
-          skip = false;
-          line_start = chunk_start + i + 1;
-        } else if (!skip) {
-          line += buffer[i];
-          require(line.size() <= journal_record_limit, "Session journal record exceeds 48 MiB");
+      const auto *end = buffer + n;
+      for (const char *begin = buffer; begin < end;) {
+        const auto *newline = static_cast<const char *>(std::memchr(begin, '\n', end - begin));
+        const auto length = static_cast<size_t>((newline ? newline : end) - begin);
+        if (!skip) {
+          require(length <= journal_record_limit - line.size(), "Session journal record exceeds 48 MiB");
+          line.append(begin, length);
         }
+        if (!newline)
+          break;
+        if (!skip && !visit(line, line_start))
+          return;
+        line.clear();
+        skip = false;
+        begin = newline + 1;
+        line_start = chunk_start + (begin - buffer);
       }
     }
     // A writer may be halfway through the final line. Wait for its newline.
@@ -457,7 +464,10 @@ struct App {
       return journal_cache;
     }
     journal_key = cache_key;
-    journal_cache = arr(std::vector<J>(rows.begin(), rows.end()));
+    journal_cache = arr();
+    journal_cache.items.reserve(rows.size());
+    for (auto &row : rows)
+      journal_cache.items.push_back(std::move(row));
     return journal_cache;
   }
   J sessions() {

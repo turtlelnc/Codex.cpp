@@ -212,6 +212,17 @@ class Client {
     assert(!stale.partial && stale.timeline.length);
     const compatible = await c.rpc("snapshot");
     assert(Array.isArray(compatible.timeline));
+    const boundaryRow = JSON.stringify({ role: "assistant", content: "EXACT_TAIL_BOUNDARY" }) + "\n";
+    const padding = JSON.stringify({ type: "codex_context_checkpoint", padding: "" }) + "\n";
+    const tailPadding = padding.replace(
+      '"padding":""',
+      '"padding":"' + "x".repeat(16 * 1024 * 1024 - boundaryRow.length - padding.length) + '"',
+    );
+    const previousLength = fs.statSync(journal).size;
+    fs.appendFileSync(journal, boundaryRow + tailPadding);
+    const boundary = await c.rpc("snapshot");
+    assert(boundary.timeline.some((row) => row.text === "EXACT_TAIL_BOUNDARY"));
+    fs.truncateSync(journal, previousLength);
     if (process.argv.includes("--browser")) {
       const { chromium } = require("playwright");
       browser = await chromium.launch({
