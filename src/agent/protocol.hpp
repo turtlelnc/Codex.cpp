@@ -12,6 +12,7 @@ struct ApiResponse {
   std::vector<FunctionCall> calls;
 };
 std::optional<ApiResponse> parse_api_response(const std::string &raw, bool chat, std::string &err);
+std::optional<ApiResponse> parse_codex_stream(const std::string &raw, std::string &err);
 // Incremental SSE decoder; TCP chunks need not coincide with UTF-8 or event boundaries.
 struct ChatStreamDecoder {
   ApiResponse result;

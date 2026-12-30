@@ -116,11 +116,11 @@ const std::string chat_sample = R"({"id":"chat_1","choices":[{"message":{"role":
 auto parsed_chat=parse_api_response(chat_sample,true,parse_err); check(parsed_chat && parsed_chat->calls.size()==1 && parsed_chat->calls[0].call_id=="tool_1","Chat Completions tool_call parser");
 const std::string many=R"({"id":"r","metadata":{"name":"decoy"},"output":[{"type":"function_call","name":"read_file","call_id":"a","arguments":"{\"path\":\"a\"}"},{"type":"function_call","name":"list_dir","call_id":"b","arguments":"{\"path\":\".\"}"}]})";
 auto parsed_many=parse_api_response(many,false,parse_err); check(parsed_many && parsed_many->calls.size()==2 && parsed_many->calls[1].name=="list_dir","multiple scoped tool calls");
-ApiClient stream_client;stream_client.chatgpt_auth=true;auto streamed=stream_client.parse_codex_stream(
+auto streamed=parse_codex_stream(
   "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n"
   "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":null}}\n\n",parse_err);
 check(streamed && streamed->calls.size()==1 && streamed->calls[0].call_id=="c1","Codex SSE tool result");
-check(!stream_client.parse_codex_stream("data: {\"type\":\"response.in_progress\"}\n",parse_err),"incomplete Codex SSE rejected");
+check(!parse_codex_stream("data: {\"type\":\"response.in_progress\"}\n",parse_err),"incomplete Codex SSE rejected");
 ChatStreamDecoder chat_stream;std::string live_chat,live_reasoning;
 chat_stream.on_reasoning=[&](const std::string& text){live_reasoning+=text;};
 chat_stream.on_delta=[&](const std::string& text){live_chat+=text;};
