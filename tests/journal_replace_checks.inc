@@ -39,6 +39,45 @@ static int journal_replace_checks(const fs::path& root){
         !restored.record_item(next))
       throw std::runtime_error("Cannot resume and append after two-image record: " + error);
 
+    const auto other_root = root / "other-workspace";
+    const auto other_dir = project_session_root(other_root);
+    fs::create_directories(other_dir);
+    { std::ofstream file(other_dir / (id + ".jsonl")); file << "{}\n"; }
+    Session other;
+    if (!init_session(other, other_root, false, id, error, &restored) || !restored.lease || !other.lease)
+      throw std::runtime_error("Opening a matching ID in another directory took the original lease");
+    Session blocked;
+    if (init_session(blocked, other_root, false, id, error) || !other.lease)
+      throw std::runtime_error("A concurrent opener bypassed the other directory's lease");
+    {
+      Session incomplete;
+      SessionLockHandoff handoff{incomplete};
+      incomplete.dir = restored.dir;
+      incomplete.id = restored.id;
+      if (!handoff.acquire(&restored, error) || !incomplete.lease || restored.lease)
+        throw std::runtime_error("Cannot transfer ownership of the original session");
+    }
+    if (!restored.lease)
+      throw std::runtime_error("Aborted session handoff did not restore the original lease");
+
+    fs::path reserved;
+    {
+      const TemporaryFile temp(temp_path_in(root, "reservation"));
+      reserved = temp.path;
+      if (!fs::is_regular_file(reserved))
+        throw std::runtime_error("Temporary path did not reserve a file");
+      if (!write_all(reserved, "1234", error) || read_file_result(reserved, 4).output != "1234" ||
+          read_file_result(reserved, 3).output != "123\n[truncated]")
+        throw std::runtime_error("File read reported an incorrect truncation boundary");
+    }
+    if (fs::exists(reserved))
+      throw std::runtime_error("Temporary file survived its owning scope");
+    bool missing_temp_dir_failed = false;
+    try { (void)temp_path_in(root / "no-such-directory", "reservation"); }
+    catch (const std::system_error &) { missing_temp_dir_failed = true; }
+    if (!missing_temp_dir_failed)
+      throw std::runtime_error("Temporary path reservation returned an unreserved file");
+
 #ifdef CODEX_SQLITE
     SqliteSessionStore sqlite(root / "streaming.db");
     const auto stream_path = root / "split-records";
@@ -87,10 +126,12 @@ static int journal_replace_checks(const fs::path& root){
     const bool append_failed = !session.record_item(larger);
     const bool replace_failed = !session.replace_items({larger});
     bool write_failed = false;
+    const bool buffered_write_failed = !write_all(root / "buffered-write.txt", std::string(64, 'x'), error);
     try { workspace.write("editor.txt", std::string(64, 'x'), native_web::digest("original")); }
     catch (const std::runtime_error&) { write_failed = true; }
     ::signal(SIGXFSZ, prior_signal);
-    if (::setrlimit(RLIMIT_FSIZE, &original_limit) != 0 || !write_failed || slurp(filename) != "original")
+    if (::setrlimit(RLIMIT_FSIZE, &original_limit) != 0 || !write_failed || !buffered_write_failed ||
+        slurp(filename) != "original")
       throw std::runtime_error("Partial editor save changed the original file");
     if (!append_failed || !replace_failed || session.items != std::vector<std::string>{next} ||
         slurp(session.items_path) != next + "\n")

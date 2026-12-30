@@ -326,8 +326,13 @@ struct Session {
     return true;
   }
 };
-static bool lock_session(Session &s, Session *previous, std::string &err);
-static void unlock_session(Session &s, Session *previous); // defined after the portable lease is included
+struct SessionLockHandoff {
+  Session &session;
+  Session *previous = nullptr;
+  bool acquired = false, committed = false;
+  bool acquire(Session *source, std::string &err);
+  ~SessionLockHandoff();
+};
 static bool init_session(Session &s, const fs::path &root, bool echo_json,
                          const std::optional<std::string> &resume, std::string &err,
                          Session *previous = nullptr) {
@@ -356,12 +361,12 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
   }
   // One process owns an open session: concurrent resumes must not interleave
   // transcript rewrites or journal compaction.
-  if (dynamic_cast<MemorySessionStore *>(s.store.get()) == nullptr && !lock_session(s, previous, err))
+  SessionLockHandoff lock{s};
+  if (dynamic_cast<MemorySessionStore *>(s.store.get()) == nullptr && !lock.acquire(previous, err))
     return false;
   if (resume) {
     if (!s.store->exists(s.transcript_path) && !s.store->exists(s.events_path) && !s.store->exists(s.items_path)) {
       err = "session not found: " + s.id;
-      unlock_session(s, previous);
       return false;
     }
     if (s.store->exists(s.transcript_path))
@@ -374,20 +379,17 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
         auto parsed = line.size() <= journal_record_limit ? parse_json(line) : std::optional<Json>{};
         if (!parsed || parsed->kind != Json::Object) {
           err = "invalid session item journal";
-          unlock_session(s, previous);
           return false;
         }
         try {
           s.apply_journal_item(line, *parsed);
         } catch (const std::exception &e) {
           err = e.what();
-          unlock_session(s, previous);
           return false;
         }
       }
       if (!f.eof()) {
         err = "could not read session item journal";
-        unlock_session(s, previous);
         return false;
       }
     } else if (!s.transcript.empty()) {
@@ -399,7 +401,6 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
       std::vector<char> buffer(1024 * 1024);
       if (!legacy) {
         err = "could not read legacy transcript";
-        unlock_session(s, previous);
         return false;
       }
       while (legacy) {
@@ -424,7 +425,6 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
         migrated.push_back("{\"role\":\"user\",\"content\":\"" + json_escape(carry) + "\"}");
       if (legacy.bad() || !s.replace_items(migrated)) {
         err = "could not migrate session transcript";
-        unlock_session(s, previous);
         return false;
       }
     }
@@ -436,6 +436,7 @@ static bool init_session(Session &s, const fs::path &root, bool echo_json,
     s.store->append(s.meta_path,meta.str());
     s.emit(EventKind::SessionStarted, "{\"cwd\":\"" + json_escape(root.string()) + "\"}");
   }
+  lock.committed = true;
   return true;
 }
 static std::vector<std::string> session_ids(const fs::path &root) {

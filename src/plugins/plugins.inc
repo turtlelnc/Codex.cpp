@@ -5,17 +5,25 @@ struct Plugin{std::string id,version,description;fs::path dir;Json manifest;bool
 static fs::path plugin_home(){return fs::path(getenv_or("CODEX_CPP_HOME",getenv_or("HOME",getenv_or("USERPROFILE"))+"/.codex-cpp"));}
 static bool plugin_id(const std::string& id){return !id.empty()&&id.size()<=32&&id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-")==std::string::npos;}
 static std::string plugin_string(const Json& j,const std::string& key){auto v=j.get(key);return v&&v->kind==Json::String?v->value:"";}
-static bool plugin_save(const fs::path& path,const std::string& text,std::string& error){
+static bool plugin_save(const fs::path& path,const std::string& text,std::string& error) try {
   if(!within_root(plugin_home(),path)){error="configuration path escapes user directory";return false;}
-  const auto temp=temp_path_in(path.parent_path(),".plugin-write");std::error_code ec;
-  if(!write_all(temp,text,error)){fs::remove(temp,ec);return false;}
+  fs::create_directories(path.parent_path());
+  TemporaryFile staged(temp_path_in(path.parent_path(), ".plugin-write"));
+  const auto &temp = staged.path;
+  if(!write_all(temp,text,error))return false;
+  std::error_code ec;
   fs::permissions(temp,fs::perms::owner_read|fs::perms::owner_write,fs::perm_options::replace,ec);
 #if defined(_WIN32)
-  if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){error="cannot replace plugin configuration: "+std::to_string(GetLastError());fs::remove(temp,ec);return false;}
+  if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){error="cannot replace plugin configuration: "+std::to_string(GetLastError());return false;}
 #else
-  fs::rename(temp,path,ec);if(ec){error=ec.message();fs::remove(temp,ec);return false;}
+  if (ec) { error = ec.message(); return false; }
+  fs::rename(temp,path,ec);if(ec){error=ec.message();return false;}
 #endif
+  staged.path.clear();
   return true;
+} catch (const std::exception &e) {
+  error = e.what();
+  return false;
 }
 static std::optional<Json> plugin_json(const std::string& text){return parse_json(text, DuplicateKeys::Reject);}
 struct PluginRegistry{
