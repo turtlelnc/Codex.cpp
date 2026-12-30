@@ -65,9 +65,9 @@ register_tools(ToolRouter &router, const Options &opt, std::vector<std::shared_p
   return mcp_report;
 }
 static void configure_api(ApiClient &api, const Options &opt) {
-  api.context_window = opt.context_window;
-  api.output_reserve =
-      opt.output_reserve ? opt.output_reserve : std::min<size_t>(4096, opt.context_window / 8);
+  const auto startup_context = opt.agent_budget.context();
+  api.context_window = startup_context.window;
+  api.output_reserve = startup_context.output;
   api.api_key = opt.no_api_key ? "" : getenv_or(opt.api_key_env.c_str());
   api.base_url = opt.base_url;
   api.model = opt.model;

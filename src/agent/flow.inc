@@ -108,7 +108,7 @@ struct FlowRun {
     if (group.opt.session_backend == "memory")
       for (const auto &step : plan.items)
         require(!flag(step, "pause"), "A pausing workflow needs persistent storage");
-    require(!group.opt.max_steps || plan.items.size() <= *group.opt.max_steps,
+    require(!group.opt.agent_budget.max_steps || plan.items.size() <= *group.opt.agent_budget.max_steps,
             "Workflow exceeds configured step limit");
     for (auto &step : plan.items) {
       if (step.get("retry") || step.get("fallback"))

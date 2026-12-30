@@ -295,7 +295,7 @@ private:
         throw;
       }
     }
-    for (uint64_t step = 1; !opt.max_steps || step <= *opt.max_steps; ++step) {
+    for (uint64_t step = 1; !opt.agent_budget.max_steps || step <= *opt.agent_budget.max_steps; ++step) {
 #if !defined(_WIN32)
       if (tui_interrupt_requested) {
         plugin_turn_status = "interrupted";
