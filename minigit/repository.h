@@ -2,6 +2,7 @@
 #define MINIGIT_REPOSITORY_H
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -42,10 +43,12 @@ public:
   std::optional<std::string> resolve_ref(std::string_view name) const;
   Head head() const;
   std::vector<std::string> branches() const;
+  std::map<std::string, std::string> branch_tips() const;
 
 private:
   Repository() = default;
   static std::optional<Repository> probe(const std::filesystem::path &directory);
+  std::map<std::string, Reference> branch_refs() const;
 
   std::optional<std::filesystem::path> work_tree_;
   std::filesystem::path git_dir_;

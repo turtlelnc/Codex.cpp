@@ -23,6 +23,7 @@
 //
 // Model transport uses embedded libcurl; restricted execution also needs an OS sandbox.
 #include <algorithm>
+#include "minigit/repository.h"
 #include <array>
 #include <cerrno>
 #include <chrono>

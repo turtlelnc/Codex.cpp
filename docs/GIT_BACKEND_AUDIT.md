@@ -2,6 +2,12 @@
 
 This audit inventories the native application at `513a929`. The existing CMake build already embeds libgit2 as its only application-managed Git backend. `LIBGIT2_TRIAL.md` documents the existing operator workflow.
 
+Set `CODEX_CPP_GIT_BACKEND=minigit` on the Agent host to try MiniGit for
+`git_read` with operation `branches`. The host selects the implementation and
+uses the existing read-only worker. This path accepts workspace-local `.git`
+directories with files-based refs and reports unsupported metadata as an error.
+The default branch reader and all other Git operations continue to use libgit2.
+
 ## Entry points
 
 | Entry point | Implementation and boundary |

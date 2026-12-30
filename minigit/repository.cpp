@@ -324,23 +324,45 @@ Head Repository::head() const {
   return {reference->value, resolve_ref(reference->value)};
 }
 
-std::vector<std::string> Repository::branches() const {
+std::map<std::string, Reference> Repository::branch_refs() const {
   constexpr std::string_view prefix = "refs/heads/";
-  std::set<std::string> names;
+  std::map<std::string, Reference> refs;
   for (const auto &entry : packed_refs(common_dir_, object_id_hex_size_)) {
-    if (entry.first.compare(0, prefix.size(), prefix) == 0) names.insert(entry.first.substr(prefix.size()));
+    if (entry.first.compare(0, prefix.size(), prefix) == 0)
+      refs.emplace(entry.first.substr(prefix.size()), Reference{Reference::Kind::direct, entry.second});
   }
   const auto path = ref_path(common_dir_, "refs/heads");
   const auto entry = entry_status(path);
-  if (!fs::exists(entry)) return {names.begin(), names.end()};
+  if (!fs::exists(entry)) return refs;
   if (!fs::is_directory(entry)) invalid(path, "Expected a Git branches directory");
   for (const auto &file : fs::recursive_directory_iterator(path)) {
     const auto name = file.path().lexically_relative(common_dir_).generic_u8string();
     if (!valid_ref(name)) continue;
     if (fs::is_directory(file.symlink_status())) continue;
-    if (read_ref(name)) names.insert(name.substr(prefix.size()));
+    if (auto ref = read_ref(name))
+      refs.insert_or_assign(name.substr(prefix.size()), std::move(*ref));
   }
-  return {names.begin(), names.end()};
+  return refs;
+}
+
+std::vector<std::string> Repository::branches() const {
+  std::vector<std::string> names;
+  for (const auto &branch : branch_refs()) names.push_back(branch.first);
+  return names;
+}
+
+std::map<std::string, std::string> Repository::branch_tips() const {
+  std::map<std::string, std::string> tips;
+  for (const auto &[name, ref] : branch_refs()) {
+    if (ref.kind == Reference::Kind::direct) {
+      tips.emplace(name, ref.value);
+      continue;
+    }
+    auto resolved = resolve_ref(ref.value);
+    if (!resolved) throw Error("Unresolved symbolic Git branch: " + name);
+    tips.emplace(name, std::move(*resolved));
+  }
+  return tips;
 }
 
 } // namespace minigit
