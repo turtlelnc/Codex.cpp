@@ -39,6 +39,7 @@ async function port(){const s=net.createServer();await new Promise(r=>s.listen(0
  await call('send',{text:'bad',design_plan:true,request_id:'bad'},400);
  await call('session',{session_id:null});await call('send',{text:'DESIGN_TEXT',design_mode:true,request_id:'design-two'});
  snap=await wait(async()=>{const s=await call('snapshot');return !s.busy?s:false});assert(!snap.error,JSON.stringify(snap.error));
+ assert(records.some(r=>JSON.stringify(r).includes('Apply the checks relevant')));
  assert(snap.timeline.some(r=>r.name==='design_review'&&String(r.output).includes('skipped')));
  await call('session',{session_id:null});const first=records.length;
  await call('send',{text:'NORMAL_TEXT',request_id:'normal-three'});await wait(async()=>!(await call('snapshot')).busy);

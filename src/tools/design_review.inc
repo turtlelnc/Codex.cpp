@@ -1,3 +1,11 @@
+// Adapted from turtlelnc/design-standards at bb0b24d (MIT); see WEBUI_COMPOSER.md.
+static constexpr char kDesignChecks[] = R"(
+Apply the checks relevant to the changed surface and supported platforms:
+- General: verify the primary task and action are clear, text is legible with sufficient contrast, success and error messages explain the outcome and next action, and nearby workflows still work.
+- Web: check narrow layouts and enlarged or long text; operate the main flow by keyboard, including visible focus and focus return after dialogs; verify the reduced-motion setting.
+- iOS/iPadOS: check touch targets (normally at least 44 by 44 points), rotation, narrow split view, and whether the on-screen keyboard leaves essential controls reachable and preserves input.
+- Use screenshots for visual hierarchy and layout. Verify focus, motion preferences, touch, and keyboard behavior through interaction on the target platform. Report any applicable checks that could not be run.)";
+
 class DesignReviewTool final : public ToolRuntime {
   const ApiClient &api_;
 
@@ -75,7 +83,7 @@ public:
         "controls, and native buttons do not require custom Enter handlers. Do not call a lack of extra "
         "keyboard hints a defect. Prioritize task errors; cosmetic or punctuation differences alone are not "
         "confirmed defects. Do not suggest features or subjective decoration. If no confirmed issue remains, "
-        "say so and stop. Reply in the task's language.";
+        "say so and stop. Reply in the task's language." + std::string(kDesignChecks) + "\nUse these checks as source-review criteria. Flag only defects supported by the supplied source; list runtime checks as unverified when relevant.";
     const std::string input = "Task: " + *task + "\nSource snapshots (JSON):" + files;
     std::optional<ApiResponse> response;
     if (api_.style == ApiStyle::Responses)
