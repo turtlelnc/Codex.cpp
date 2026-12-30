@@ -656,12 +656,9 @@ struct App {
     if (design)
       args.push_back("--design");
     auto environment = secrets;
-    task_channel = entropy();
-    task_owner = actor;
-    task_controls = obj();
-    active_tasks.clear();
-    retried_tasks.clear();
-    environment["CODEX_CPP_TASK_CHANNEL"] = task_channel;
+    auto next_channel = entropy();
+    auto next_owner = actor;
+    environment["CODEX_CPP_TASK_CHANNEL"] = next_channel;
     environment["CODEX_CPP_FLOW_SCOPE"] = digest(actor);
     environment["CODEX_CPP_AGENT_GROUP"] = flag(preferences,"subagents") && !side_mode && !suggestion_mode
         ? json_dump(field(preferences,"agent_group",default_agents())) : "off";
@@ -708,8 +705,10 @@ struct App {
           bool running;
           {
             std::lock_guard<std::recursive_mutex> lock(mutex);
-            bytes = child->receive();
+            // Observe exit before draining so a final frame cannot arrive between
+            // an empty nonblocking read and the exit check.
             running = child->running();
+            bytes = child->receive();
             if (stopping) {
               child->terminate();
               running = false;
@@ -846,6 +845,12 @@ struct App {
       try { save(); } catch (...) {}
       throw;
     }
+    // The worker cannot acquire mutex until this launch has committed.
+    task_channel = std::move(next_channel);
+    task_owner = std::move(next_owner);
+    task_controls = obj();
+    active_tasks.clear();
+    retried_tasks.clear();
     stopping = false;
     events = arr();
     pending = J{};

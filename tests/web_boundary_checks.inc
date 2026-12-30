@@ -61,6 +61,8 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
       {
         App app(workspace, executable(name), root/"failed-start-home", initial, true);
         const auto request = obj({{"op",str("send")},{"text",str("retry fixture")},{"request_id",str("retry-fixture")}});
+        app.task_owner = "previous-owner";
+        app.retried_tasks.insert("previous-task");
         const auto state_path = app.state_path;
         app.state_path = state_path/"unwritable";
         fs::create_directories(app.state_path);
@@ -81,11 +83,16 @@ static int web_boundary_checks(const fs::path& input,const std::string& subset){
         require(rejected && !app.busy && !app.submissions.get("retry-fixture") &&
                 !field(read_json(app.state_path), "submissions", obj()).get("retry-fixture"),
                 "Failed child launch consumed the request ID");
+        require(app.task_channel.empty() && app.task_owner == "previous-owner" &&
+                    app.retried_tasks.count("previous-task"),
+                "Rejected launch replaced task control state");
 #if !defined(_WIN32)
         app.binary = "/usr/bin/true";
         auto retry = app.rpc(request);
         require(flag(retry,"submitted") && !flag(retry,"duplicate"), "Failed request could not be retried");
         app.finish();
+        require(app.retried_tasks.empty() && app.task_channel.empty(),
+                "Successful retry did not reset task control state");
 #endif
         auto argv = app.agent_args("", false);
         require(std::find(argv.begin(), argv.end(), "auto") != argv.end() && !app.options.carry_reasoning,
