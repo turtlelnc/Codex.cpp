@@ -121,7 +121,7 @@ final class LocalModelClient: LocalModelTransport {
                     guard data.count < 8192 else { break }
                     data.append(byte)
                 }
-                let detail = Self.safeHTTPError(data)
+                let detail = Self.safeHTTPError(data, status: http.statusCode)
                 throw AgentAPIError.http(status: http.statusCode, detail: detail)
             }
             if http.mimeType?.lowercased() == "text/event-stream" {
@@ -147,7 +147,7 @@ final class LocalModelClient: LocalModelTransport {
         }
     }
 
-    private static func safeHTTPError(_ data: Data) -> String {
+    private static func safeHTTPError(_ data: Data, status: Int) -> String {
         let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let error = response?["error"] as? [String: Any]
         let message = (error?["message"] as? String ?? "").lowercased()
@@ -160,7 +160,15 @@ final class LocalModelClient: LocalModelTransport {
         if message.contains("context") && (message.contains("length") || message.contains("maximum")) {
             return "The provider rejected the conversation because it exceeds its context limit."
         }
-        return "The provider rejected the request."
+        switch status {
+        case 401: return "The provider rejected the credentials."
+        case 403: return "The account cannot access this endpoint or model."
+        case 404: return "Check the provider URL and model ID."
+        case 402: return "Check the account balance or billing setup."
+        case 429: return "The provider rate limit or quota was reached."
+        case 500...599: return "The provider returned a server error."
+        default: return "The provider rejected the request."
+        }
     }
 
     private static func parseResponse(_ responseData: Data, status: Int) throws -> AgentCompletion {

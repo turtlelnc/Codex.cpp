@@ -23,7 +23,7 @@ struct WorkspaceEditor: View {
             HStack {
                 Text(dirty ? "Modified" : editable ? "File" : "Read only")
                 Spacer()
-                Text(path.split(separator: ".").last.map { $0.uppercased() } ?? "")
+                Text((path as NSString).pathExtension.uppercased())
             }.font(.caption).foregroundStyle(WorkspaceDesign.muted).padding(16)
             WorkspaceRule()
 

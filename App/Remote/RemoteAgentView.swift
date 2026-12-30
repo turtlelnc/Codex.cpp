@@ -51,14 +51,13 @@ struct RemoteAgentView: View {
                     if page == .projects || model.project == nil { projects }
                     else { remoteWorkspace }
                 }
-                .frame(maxWidth: page == .conversation || model.snapshot?.busy == true ? .infinity : 680)
+                .frame(maxWidth: page == .conversation ? 760 : 680)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(WorkspaceDesign.paper.ignoresSafeArea())
         .foregroundStyle(WorkspaceDesign.ink)
         .tint(WorkspaceDesign.accent)
-        .preferredColorScheme(.light)
         .sheet(isPresented: $showServers) {
             NavigationStack { connectionForm.toolbar { Button("Close") { showServers = false } } }
         }
@@ -167,8 +166,8 @@ struct RemoteAgentView: View {
             }
         }
         #endif
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: scenePhase == .active && localFolder == nil) {
+            guard scenePhase == .active, localFolder == nil else { return }
             while !Task.isCancelled {
                 await model.refresh()
                 let active = model.snapshot?.busy == true || model.latestJob?.active == true
@@ -403,7 +402,7 @@ struct RemoteAgentView: View {
                         ForEach(state.rows) { row in
                             if row.kind == "tool" {
                                 let code = row.output.flatMap(exitCode)
-                                ConversationToolRow(id: "workspace-tool-log", title: row.text,
+                                ConversationToolRow(id: "workspace-tool-log-\(row.id)", title: row.text,
                                                     summary: code.map { "Exit \($0)" } ??
                                                         (row.output == nil ? "Running" : "Output available"),
                                                     details: row.details, failed: code.map { $0 != 0 } == true) {
@@ -422,7 +421,7 @@ struct RemoteAgentView: View {
                         if !state.streaming.isEmpty {
                             ChatMessage(text: state.streaming, user: false, viewport: viewport.size.width)
                         }
-                        if state.rows.contains(where: { row in row.output.flatMap(exitCode).map { $0 != 0 } == true }) {
+                        if state.rows.contains(where: showsReviewAfterTool) {
                             Button { inspector = InspectorRoute(tab: .changes) } label: {
                                 HStack {
                                     WorkspaceIcon(name: "File")
@@ -439,11 +438,17 @@ struct RemoteAgentView: View {
                     }
                     .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: state.rows.count) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
                 .onChange(of: state.streaming) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
                 .onChange(of: state.session) { _, _ in proxy.scrollTo("end-of-conversation", anchor: .bottom) }
             }
         }
+    }
+
+    private func showsReviewAfterTool(_ row: TeamRow) -> Bool {
+        guard row.kind == "tool", let output = row.output else { return false }
+        return exitCode(output) == 0 || (row.text == "write_file" && output.hasPrefix("OK: wrote "))
     }
 
     private func exitCode(_ output: String) -> Int? {

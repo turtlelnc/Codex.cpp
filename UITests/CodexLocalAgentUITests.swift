@@ -124,8 +124,23 @@ final class CodexLocalAgentUITests: XCTestCase {
 
     @MainActor
     func testInterfacePluginStatisticsAndRecount() {
+        checkInterfacePluginStatistics()
+    }
+
+    @MainActor
+    func testAPI1InterfacePluginStatisticsAndRecount() {
+        checkInterfacePluginStatistics(manifest: """
+        {"api":1,"id":"fixture-lines","ui":{"title":"File statistics",
+          "action":{"id":"recount","label":"重新计算","operation":"file.statistics"},
+          "rows":[{"metric":"bytes","label":"Bytes"},{"metric":"lines","label":"Lines"}]}}
+        """)
+    }
+
+    @MainActor
+    private func checkInterfacePluginStatistics(manifest: String? = nil) {
         let app = XCUIApplication()
         app.launchArguments = ["--test-interface-plugin"]
+        if let manifest { app.launchEnvironment["CODEX_TEST_INTERFACE_MANIFEST"] = manifest }
         app.launch()
         let allow = app.buttons["授权读取并计算"]
         XCTAssertTrue(allow.waitForExistence(timeout: 15))
@@ -175,12 +190,31 @@ final class CodexLocalAgentUITests: XCTestCase {
 
     @MainActor
     func testChatRendersBundledMathMarkdown() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
         let app = XCUIApplication()
         app.launchArguments = ["--test-chat-math"]
         app.launch()
         let web = app.webViews["chat-math-message"]
         XCTAssertTrue(web.waitForExistence(timeout: 15))
         XCTAssertTrue(web.staticTexts["Math layout"].waitForExistence(timeout: 15))
+        let copy = web.buttons["复制代码"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 10))
+        if !copy.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        copy.tap()
+        let draft = app.descendants(matching: .any).matching(identifier: "math-copy-draft").firstMatch
+        XCTAssertTrue(draft.exists)
+        draft.press(forDuration: 1)
+        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["Paste", "粘贴"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let pasted = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                (draft.value as? String)?.trimmingCharacters(in: .newlines) == "int main() {\n    return 0;\n}"
+            },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [pasted], timeout: 8), .completed)
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Chat layout with formulas"
         screenshot.lifetime = .keepAlways

@@ -179,8 +179,20 @@ struct CodexPrototypeApp: App {
     #endif
 
     var body: some Scene {
-        WindowGroup { launchView }
+        WindowGroup { launchView.preferredColorScheme(.light) }
     }
+
+    #if DEBUG
+    private var interfaceTestManifest: Data? {
+        if let fixture = ProcessInfo.processInfo.environment["CODEX_TEST_INTERFACE_MANIFEST"] {
+            return Data(fixture.utf8)
+        }
+        guard let resource = Bundle.main.url(forResource: "file-statistics", withExtension: "json") else { return nil }
+        return try? Data(contentsOf: resource)
+    }
+
+    @State private var mathFixtureDraft = ""
+    #endif
 
     @ViewBuilder private var launchView: some View {
         #if DEBUG
@@ -206,8 +218,7 @@ struct CodexPrototypeApp: App {
             let _ = defaults.set(InterfacePlugin.fingerprint(manifest), forKey: InterfacePlugin.filesOverrideKey)
             RemoteAgentView().defaultAppStorage(defaults).environment(\.localDefaults, defaults)
         } else if ProcessInfo.processInfo.arguments.contains("--test-interface-plugin"),
-           let resource = Bundle.main.url(forResource: "file-statistics", withExtension: "json"),
-           let data = try? Data(contentsOf: resource),
+           let data = interfaceTestManifest,
            let plugin = try? InterfacePlugin.decode(data) {
             let file = FileManager.default.temporaryDirectory.appending(path: "interface-plugin-sample.txt")
             let _ = try? Data("A\nB".utf8).write(to: file)
@@ -230,10 +241,27 @@ struct CodexPrototypeApp: App {
                         \(a^2+b^2=c^2\)
 
                         \[ \sqrt{2} \]
+
+                        | Input | Output |
+                        | --- | --- |
+                        | 1 | 2 |
+
+                        ```cpp
+                        int main() {
+                            return 0;
+                        }
+                        ```
                         """#, user: false, viewport: viewport.size.width)
                     }.padding(24)
                 }
-            }.background(WorkspaceDesign.paper)
+            }
+            .safeAreaInset(edge: .bottom) {
+                TextField("Paste copied code", text: $mathFixtureDraft, axis: .vertical)
+                    .accessibilityIdentifier("math-copy-draft")
+                    .padding()
+                    .background(WorkspaceDesign.card)
+            }
+            .background(WorkspaceDesign.paper)
         } else if let folder = localFixtureFolder {
             let suite = UserDefaults(suiteName: "codex.local-test." + folder.lastPathComponent) ?? .standard
             let _ = configureSharedAgentFixture(folder: folder, defaults: suite)

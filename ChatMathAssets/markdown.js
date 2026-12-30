@@ -164,7 +164,9 @@
         const copy = event.currentTarget,
           source = copy.closest('.md-code')._codeSource;
         try {
-          await navigator.clipboard.writeText(source);
+          const bridge = window.webkit?.messageHandlers?.chatCopyCode;
+          if (bridge) bridge.postMessage(source);
+          else await navigator.clipboard.writeText(source);
           copy.textContent = '已复制';
         } catch {
           copy.textContent = '复制失败，可选择文本复制';

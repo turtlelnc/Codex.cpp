@@ -209,7 +209,7 @@ private final class LocalAgentModel: ObservableObject {
             self.endBackgroundTask()
         }
         task = Task {
-            let before = planning ? nil : await WorkspaceSnapshot.capture(workspace.root)
+            var before: WorkspaceSnapshot?
             defer {
                 checkpointTask?.cancel()
                 checkpointTask = nil
@@ -223,7 +223,11 @@ private final class LocalAgentModel: ObservableObject {
             }
             do {
                 try Task.checkCancellation()
-                try await run(text, interrupted: interrupted, planning: planning, client: client, maxSteps: maxSteps, permission: permission, plugin: plugin, defaults: defaults)
+                try await run(text, interrupted: interrupted, planning: planning, client: client, maxSteps: maxSteps, permission: permission, plugin: plugin, defaults: defaults) {
+                    if !planning && before == nil {
+                        before = await WorkspaceSnapshot.capture(workspace.root)
+                    }
+                }
             } catch {
                 if !streaming.isEmpty { items.append(Item(id: streamID, title: "Agent", text: streaming)) }
                 if Task.isCancelled || error is CancellationError {
@@ -259,7 +263,7 @@ private final class LocalAgentModel: ObservableObject {
         approval = nil
     }
 
-    private func run(_ text: String, interrupted: [Item], planning: Bool, client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission, plugin: InterfacePlugin?, defaults: UserDefaults) async throws {
+    private func run(_ text: String, interrupted: [Item], planning: Bool, client: any LocalModelTransport, maxSteps: Int?, permission: ChatPermission, plugin: InterfacePlugin?, defaults: UserDefaults, beforeWrite: () async -> Void) async throws {
         let pluginFingerprint = defaults.data(forKey: InterfacePlugin.storageKey).map(InterfacePlugin.fingerprint)
         var system = ["role": "system", "content": """
         You are an on-device coding assistant in a user-selected workspace. Use relative file paths.
@@ -452,6 +456,10 @@ private final class LocalAgentModel: ObservableObject {
                             pluginID = plugin.id
                             result = "Added the \(plugin.id) panel to chat. No file has been selected or read."
                         } else {
+                            if ["write_file", "pack_plugin"].contains(call.name) {
+                                await beforeWrite()
+                                try Task.checkCancellation()
+                            }
                             result = try await execute(call)
                         }
                     }
@@ -781,7 +789,7 @@ struct LocalAgentView: View {
                     .defaultAppStorage(defaults)
                     .environment(\.localDefaults, defaults)
             case .login:
-                LocalCodexLoginView()
+                LocalCodexLoginView(onSuccess: { Task { await syncCodexModels() } })
                     .defaultAppStorage(defaults)
                     .environment(\.localDefaults, defaults)
             default:
@@ -875,6 +883,8 @@ struct LocalAgentView: View {
                         Color.clear.frame(height: 1).id("local-agent-bottom")
                     }
                     .font(WorkspaceDesign.text(16)).padding(.horizontal, 24).padding(.top, 23).padding(.bottom, 14)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(TapGesture().onEnded { composing = false })
@@ -959,7 +969,7 @@ struct LocalAgentView: View {
         } else if row.title == "Stopped" {
             Text(verbatim: row.text).font(WorkspaceDesign.text(14)).foregroundStyle(WorkspaceDesign.muted)
         } else {
-            ConversationToolRow(id: "local-tool-log", title: row.title,
+            ConversationToolRow(id: "local-tool-log-\(row.id)", title: row.title,
                                 summary: toolSummary(row.text), details: row.text,
                                 failed: toolFailed(row.text))
         }
@@ -1146,6 +1156,21 @@ struct LocalAgentView: View {
         return list
     }
 
+    private func syncCodexModels() async {
+        do {
+            let models = try await LocalCodexCatalog.fetch()
+            var registry = LocalProviderStore.load(defaults)
+            guard let index = registry.providers.firstIndex(where: { $0.id == "codex" }) else { return }
+            registry.providers[index].models = models
+            try LocalProviderStore.save(registry, defaults)
+            if registry.active == "codex", !models.contains(modelID), let first = models.first {
+                modelID = first
+            }
+        } catch {
+            agent.error = error.localizedDescription
+        }
+    }
+
     private func send(prompt: String? = nil, executingPlan: Bool = false) {
         let input = (prompt ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         if prompt == nil, let command = ComposerCommand.matching(input, in: commands) {
@@ -1180,6 +1205,11 @@ struct LocalAgentView: View {
         if provider.api == "codex", !CodexAuth.isSignedIn() {
             agent.error = "请先登录 ChatGPT。"
             showSettings = true
+            return
+        }
+        if provider.api == "codex", !provider.models.contains(model) {
+            agent.error = "请先同步 Codex 模型列表并选择一个可用模型。"
+            showModelPicker = true
             return
         }
         do {

@@ -15,7 +15,7 @@ enum WorkspaceDesign {
     static let red = Color(red: 163/255, green: 60/255, blue: 54/255)
 
     static func text(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        let face = weight == .semibold ? "Inter-SemiBold" : weight == .medium ? "Inter-Medium" : "Inter-Regular"
+        let face = (weight == .semibold || weight == .bold) ? "Inter-SemiBold" : weight == .medium ? "Inter-Medium" : "Inter-Regular"
         return .custom(face, size: size, relativeTo: size < 14 ? .caption : .body)
     }
 
