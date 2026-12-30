@@ -20,39 +20,47 @@ WebReply native_http(const std::string &url, const std::string &body, const std:
     reply.error = "HTTP initialization failed";
     return reply;
   }
-  auto easy = curl_easy_init();
-  auto multi = curl_multi_init();
-  curl_slist *list = nullptr;
+  struct HeaderSink {
+    WebReply &reply;
+    size_t bytes = 0;
+    bool reading_headers = false;
+  } header_sink{reply};
+  struct Sink {
+    WebReply &reply;
+    const std::function<void(const char *, size_t)> &callback;
+  } sink{reply, on_bytes};
+  struct Cleanup {
+    CURL *easy = curl_easy_init();
+    CURLM *multi = curl_multi_init();
+    curl_slist *list = nullptr;
+    bool attached = false;
+    ~Cleanup() {
+      if (attached)
+        curl_multi_remove_handle(multi, easy);
+      if (multi)
+        curl_multi_cleanup(multi);
+      if (easy)
+        curl_easy_cleanup(easy);
+      curl_slist_free_all(list);
+    }
+  } cleanup;
+  auto *easy = cleanup.easy;
+  auto *multi = cleanup.multi;
   if (!easy || !multi) {
-    if (easy)
-      curl_easy_cleanup(easy);
-    if (multi)
-      curl_multi_cleanup(multi);
     reply.error = "HTTP allocation failed";
     return reply;
   }
-  struct Cleanup {
-    CURL *easy;
-    CURLM *multi;
-    curl_slist *&list;
-    ~Cleanup() {
-      curl_multi_remove_handle(multi, easy);
-      curl_multi_cleanup(multi);
-      curl_easy_cleanup(easy);
-      curl_slist_free_all(list);
-    }
-  } cleanup{easy, multi, list};
   for (const auto &header : headers) {
     if (header.find_first_of("\r\n") != std::string::npos) {
       reply.error = "Invalid HTTP header";
       return reply;
     }
-    auto *next = curl_slist_append(list, header.c_str());
+    auto *next = curl_slist_append(cleanup.list, header.c_str());
     if (!next) {
       reply.error = "HTTP allocation failed";
       return reply;
     }
-    list = next;
+    cleanup.list = next;
   }
   curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
   curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
@@ -60,11 +68,7 @@ WebReply native_http(const std::string &url, const std::string &body, const std:
   curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 20L);
   curl_easy_setopt(easy, CURLOPT_TIMEOUT, response_timeout > 0 ? response_timeout : (get ? 30L : 300L));
   curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
-  struct HeaderSink {
-    WebReply &reply;
-    size_t bytes = 0;
-  } header_sink{reply};
+  curl_easy_setopt(easy, CURLOPT_HTTPHEADER, cleanup.list);
   auto header_write = +[](char *data, size_t size, size_t count, void *opaque) -> size_t {
     auto &s = *static_cast<HeaderSink *>(opaque);
     const size_t n = size * count;
@@ -75,9 +79,12 @@ WebReply native_http(const std::string &url, const std::string &body, const std:
       }
       s.bytes += n;
       std::string line(data, n);
-      if (line.rfind("HTTP/", 0) == 0)
+      if (line.rfind("HTTP/", 0) == 0) {
         s.reply.headers.clear();
-      else {
+        s.reading_headers = true;
+      } else if (line == "\r\n" || line == "\n") {
+        s.reading_headers = false;
+      } else if (s.reading_headers) {
         auto colon = line.find(':');
         if (colon != std::string::npos) {
           auto key = line.substr(0, colon);
@@ -114,10 +121,6 @@ WebReply native_http(const std::string &url, const std::string &body, const std:
     curl_easy_setopt(easy, CURLOPT_CAINFO, ca.c_str());
   if (!capath.empty())
     curl_easy_setopt(easy, CURLOPT_CAPATH, capath.c_str());
-  struct Sink {
-    WebReply &reply;
-    const std::function<void(const char *, size_t)> &callback;
-  } sink{reply, on_bytes};
   auto write = +[](char *data, size_t size, size_t count, void *opaque) -> size_t {
     auto &s = *static_cast<Sink *>(opaque);
     size_t n = size * count;
@@ -141,6 +144,7 @@ WebReply native_http(const std::string &url, const std::string &body, const std:
     reply.error = "HTTP initialization failed";
     return reply;
   }
+  cleanup.attached = true;
   TerminalInputScope input(watch_escape);
   auto tick_at = std::chrono::steady_clock::now();
   int running = 0;

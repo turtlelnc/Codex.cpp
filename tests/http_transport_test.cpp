@@ -10,6 +10,10 @@ int main(int argc,char** argv){
   check(redirect.status==302&&redirect.error.empty()&&redirect.headers["location"]=="/redirected","redirect is not followed and response headers are captured");
   auto headers=native_http(base+"/headers","",{},true);
   check(headers.error.empty()&&headers.headers["set-cookie"]=="codex_session=fixture; Secure; HttpOnly","session cookie header captured case insensitively");
+  auto trailers=native_http(base+"/trailers","",{},true);
+  check(trailers.error.empty()&&trailers.status==200&&trailers.body=="response body"&&
+        trailers.headers["retry-after"]=="5"&&trailers.headers.count("x-trailer")==0&&
+        trailers.headers.count("link")==0,"keep final headers separate from early hints and trailers");
   check(native_http(base+"/large-headers","",{},true).error=="HTTP headers exceeded 64 KB","bounded response headers");
   bool invalid_origin=false;try{native_web::browser_origin("ftp://127.0.0.1");}catch(...){invalid_origin=true;}
   check(invalid_origin&&native_web::browser_origin("https://team.example.com/")=="https://team.example.com"&&native_web::browser_origin("http://127.0.0.1:8766")=="http://127.0.0.1:8766","team connections accept clean HTTP and HTTPS origins");
@@ -24,6 +28,16 @@ int main(int argc,char** argv){
   int polls=0;busy_input=[&](const char*,size_t){return ++polls>4;};
   auto cancelled=native_http(base+"/slow","",{},true,{}, {},true);busy_input={};
   check(cancelled.error=="Interrupted by Esc","inflight request cancellation");
+  auto timeout=native_http(base+"/slow","",{},true,{},{},false,true,1);
+  check(timeout.status==0&&timeout.error.rfind("curl failed:",0)==0,"request-specific timeout interrupts a silent response");
+  bool tick_aborted=false;
+  try {
+    native_http(base+"/slow","",{},true,{},[]{throw std::runtime_error("cancelled in progress callback");});
+  } catch(const std::runtime_error& e) {
+    tick_aborted=std::string(e.what())=="cancelled in progress callback";
+  }
+  check(tick_aborted&&native_http(base+"/headers","",{},true).error.empty(),
+        "unwinding a progress callback leaves subsequent requests usable");
   auto large=native_http(base+"/large","",{},true);
   check(large.error=="HTTP response exceeded 8 MB"&&large.body.size()<=8'000'000,"bounded response memory");
   if(!failed)std::cout<<"PASS native HTTP streaming/progress/cancellation, TLS-independent protocol/header/redirect guards and response bound\n";
