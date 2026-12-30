@@ -99,7 +99,7 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
   for (auto &s : plugin_runtime().inspect())
     if (s.name == "model.request" && s.layers.size() > 1)
       parallel = false;
-  std::vector<ToolResult> results(jobs.size(), ToolResult{130, "Cancelled"});
+  std::vector<ToolResult> results(jobs.size(), ToolResult{130, "Interrupted by Esc"});
   std::vector<Metrics> metrics(jobs.size());
   std::vector<std::string> ids;
   for (const auto &j : jobs) {
@@ -133,15 +133,19 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
             throw;
           result = {125, "Interrupted by user"};
         }
-        if (!worker || !control || cancelled)
+        if (cancelled)
+          return {130, "Interrupted by Esc"};
+        if (!worker || !control)
           return result;
         auto command = action(i);
         while (command == "pause" && !cancelled && !host.stopped) {
           std::this_thread::sleep_for(std::chrono::milliseconds(100));
           command = action(i);
         }
-        if (cancelled || host.stopped)
-          return {130, "Interrupted"};
+        if (cancelled)
+          return {130, "Interrupted by Esc"};
+        if (host.stopped)
+          return {2, "Scheduler closed"};
         if (command == "cancel")
           return {125, "Cancelled by user"};
         if (command != "retry" || retried)
@@ -149,6 +153,8 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
         retried = true;
       }
     } catch (const std::exception &e) {
+      if (cancelled)
+        return {130, "Interrupted by Esc"};
       return {2, e.what()};
     }
   };
@@ -166,6 +172,9 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
     const size_t start = i;
     std::map<std::string, int> hosts;
     std::vector<std::future<ToolResult>> pending;
+    // Allocation must precede launch because a temporary async future can join
+    // a worker waiting for this host to drain the queue.
+    pending.reserve(width);
     struct StopOnFailure {
       HostQueue &host;
       int depth = std::uncaught_exceptions();
@@ -176,11 +185,22 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
     } guard{host};
     while (parallel && i < jobs.size() && pending.size() < width) {
       const auto &node = agents.at(jobs[i].agent);
-      auto api = client(node);
-      if (api.chatgpt_auth || !concurrent_leaf(node) || ++hosts[api.base_url] > 2)
+      std::optional<ApiClient> api;
+      try {
+        api = client(node);
+      } catch (const std::runtime_error &) {
+        // Let invoke report the failed assignment alongside its siblings.
         break;
-      report(ids[i], jobs[i].agent, "running", metrics[i], control, jobs[i].task);
-      pending.emplace_back(std::async(std::launch::async, invoke, i, true));
+      }
+      if (api->chatgpt_auth || !concurrent_leaf(node) || ++hosts[api->base_url] > 2)
+        break;
+      try {
+        pending.emplace_back(std::async(std::launch::async, invoke, i, true));
+      } catch (const std::system_error &) {
+        // If a worker cannot be started, drain this batch or run serially.
+        break;
+      }
+      report(ids[i], jobs[i].agent, "running", {}, control, jobs[i].task);
       ++i;
     }
     if (pending.empty()) {

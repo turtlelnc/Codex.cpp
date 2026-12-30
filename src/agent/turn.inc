@@ -182,7 +182,19 @@ private:
     struct PluginTurnScope {
       const fs::path &root;
       std::string &status;
+      Session &session;
+      bool started = false, finished = false;
+      void complete(const std::string &payload) {
+        session.emit(EventKind::TurnCompleted, payload);
+        finished = true;
+      }
       ~PluginTurnScope() {
+        if (started && !finished) {
+          try {
+            complete("{\"status\":\"" + status + "\"}");
+          } catch (...) {
+          }
+        }
         plugins.event("turn.completed", root, "",
                       status == "completed"     ? 0
                       : status == "interrupted" ? 130
@@ -190,7 +202,7 @@ private:
                                                 : 3,
                       status);
       }
-    } plugin_turn_scope{opt.root, plugin_turn_status};
+    } plugin_turn_scope{opt.root, plugin_turn_status, session};
     BusyInputScope input_scope(frontend, tui);
     const auto pending = session.pending_turn();
     RuntimePolicy turn_policy = opt.policy;
@@ -275,25 +287,25 @@ private:
     plugins.event("turn.started", opt.root);
     session.emit(EventKind::TurnStarted, "{\"task\":\"" + json_escape(user_prompt) + "\",\"sandbox\":\"" +
                                              sandbox_name(turn_policy.sandbox) + "\"}");
+    plugin_turn_scope.started = true;
     conversation.pending_images.clear();
-    if(workflow){
-      try {
-        agent_group::FlowRun flow{group,turn_policy,lead,{}};
-        auto answer=flow.run(user_prompt);
-        if(!session.record_item(json_dump(plugin_object({{"role",plugin_string("assistant")},{"content",plugin_string(answer)}}))) ||
-          !session.append_transcript("\n[assistant final]\n"+answer+"\n"))
-          throw std::runtime_error("Cannot save workflow result");
-        conversation.last_assistant=answer;
-        if(tui) tui->stream_assistant(answer);
-        else std::cout<<answer<<'\n';
-        if(frontend && frontend->active) frontend->event("assistant.final",json_dump(plugin_object({{"text",plugin_string(answer)}})));
-        plugin_turn_status="completed";
-        session.emit(EventKind::TurnCompleted,R"({"status":"completed"})");
-        return 0;
-      } catch(...) {
-        session.emit(EventKind::TurnCompleted,R"({"status":"error"})");
-        throw;
-      }
+    if (workflow) {
+      agent_group::FlowRun flow{group, turn_policy, lead, {}};
+      auto answer = flow.run(user_prompt);
+      if (!session.record_item(json_dump(plugin_object(
+              {{"role", plugin_string("assistant")}, {"content", plugin_string(answer)}}))) ||
+          !session.append_transcript("\n[assistant final]\n" + answer + "\n"))
+        throw std::runtime_error("Cannot save workflow result");
+      conversation.last_assistant = answer;
+      if (tui)
+        tui->stream_assistant(answer);
+      else
+        std::cout << answer << '\n';
+      if (frontend && frontend->active)
+        frontend->event("assistant.final", json_dump(plugin_object({{"text", plugin_string(answer)}})));
+      plugin_turn_status = "completed";
+      plugin_turn_scope.complete(R"({"status":"completed"})");
+      return 0;
     }
     for (uint64_t step = 1; !opt.agent_budget.max_steps || step <= *opt.agent_budget.max_steps; ++step) {
 #if !defined(_WIN32)
@@ -397,7 +409,7 @@ private:
         if (err == "Interrupted by Esc") {
           session.append_transcript("\n[turn interrupted by user]\n");
           plugin_turn_status = "interrupted";
-          session.emit(EventKind::TurnCompleted, "{\"status\":\"interrupted\"}");
+          plugin_turn_scope.complete("{\"status\":\"interrupted\"}");
           if (tui) {
             if (!streamed_text.empty())
               tui->finish_assistant_stream(streamed_text);
@@ -492,7 +504,7 @@ private:
             if (!save_observations())
               return 3;
             plugin_turn_status = "interrupted";
-            session.emit(EventKind::TurnCompleted, "{\"status\":\"interrupted\"}");
+            plugin_turn_scope.complete("{\"status\":\"interrupted\"}");
             if (tui) {
               tui->add_system("Interrupted.");
               tui->render();
@@ -570,14 +582,13 @@ private:
         if (steering > 0)
           continue;
         plugin_turn_status = "completed";
-        session.emit(EventKind::TurnCompleted,
-                     "{\"status\":\"completed\",\"steps\":" + std::to_string(step) + "}");
+        plugin_turn_scope.complete("{\"status\":\"completed\",\"steps\":" + std::to_string(step) + "}");
         return 0;
       }
       session.append_transcript("\n[system]\nModel returned neither text nor a function call.\n");
     }
     plugin_turn_status = "max_steps";
-    session.emit(EventKind::TurnCompleted, "{\"status\":\"max_steps\"}");
+    plugin_turn_scope.complete("{\"status\":\"max_steps\"}");
     if (tui) {
       tui->add_error("stopped after maximum agent steps");
       tui->render();
