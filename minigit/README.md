@@ -8,9 +8,9 @@ cmake --build build/minigit
 ctest --test-dir build/minigit --output-on-failure
 ```
 
-The fixture test runs without Git. With Git 2.29 or newer, CTest also compares metadata against Git-created repositories in both object formats. Git is only used in this interoperability test.
+The standalone library uses OpenSSL Crypto and zlib. The fixture tests run without Git. With Git 2.29 or newer, CTest compares repository metadata and index entries against Git-created repositories in both object formats.
 
-The library supports Git's files ref backend. Reftable, object reads and writes, commit validation, index access, and worktree operations are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
+The library supports Git's files ref backend, full worktree indexes (versions 2–4), loose objects and packs with version 2 indexes. Packed object reconstruction supports bounded offset deltas and reference deltas within the same pack. Reftable, split and sparse indexes, object or index writes, and worktree operations are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
 
 Only open metadata you are authorized to read. A `.git` file or `commondir` can point outside the worktree. The reader rejects symlinks in loose ref paths and does not provide a filesystem sandbox. Metadata reads do not acquire Git locks or establish a snapshot. Concurrent changes can become visible between reads.
 
