@@ -21,6 +21,13 @@
 4. 普通消息交给 `src/agent/turn.inc` 中的 `TurnRunner`。它通过 `agent.turn` 插件服务调用内置实现，准备上下文、调用模型、处理工具输出并写回会话。`TurnState` 保存计划模式、目标、上一条回答和待发送附件。
 5. `src/tools/router.inc` 负责工具分发与审批。工作区操作经过路径和权限检查。进程管理和终端恢复位于 `src/runtime/`，会话记录和锁分别位于 `session.inc` 和 `session_lock.inc`。
 
+## 智能体执行与恢复
+
+- `src/agent/executor.inc` 管理直接返回答案的插件回合。`agent.turn` 也可以把请求转给内置实现。一次回合只有一个执行方负责写入最终答复。
+- `src/runtime/store.inc` 将追加、替换和读取交给 JSONL 或内存存储。`sqlite_store.inc` 提供可选 SQLite 实现。会话仍负责校验记录、独占锁、事件分发和重放。
+- `src/agent/group.inc` 解析智能体关系和权限。`scheduler.inc` 把独立的模型请求分配到工作线程，通过宿主队列执行提示词构造和只读工具调用。工作线程不操作终端，也不直接写主会话。任务按完成时间发送状态，按输入顺序返回结果。
+- `src/web/workflow_schema.inc` 在保存和执行时校验工作流并展开有限循环和子流程。`src/agent/flow.inc` 执行计划并保存游标。带工具的步骤在执行前标为进行中，只有明确成功后才推进检查点。详见[工作流文档](WORKFLOWS.md)。
+
 | 其他目录 | 内容 |
 | --- | --- |
 | `src/web/` | 原生 Web 服务、HTTP 报文、工作区、子进程、会话快照和多人服务 |

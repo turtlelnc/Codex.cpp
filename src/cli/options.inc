@@ -17,6 +17,7 @@ struct Options {
   bool json = false;
   bool web_plugin_approval = false;
   bool list_sessions = false;
+  std::string session_backend="jsonl";
   bool interactive = false;
   UiMode ui_mode = UiMode::Auto;
   std::string frontend;
@@ -82,6 +83,7 @@ UI:
 
 Agent options:
   --root DIR                    workspace (default: current directory)
+  --session-backend NAME        jsonl (default), memory or optional sqlite for one-shot tasks
   --session-dir DIR             host-selected separate session journal directory
   --resume SESSION_ID           resume a saved structured session
   --continue                    continue its unfinished turn (requires --resume)
@@ -149,6 +151,14 @@ static std::optional<Options> parse_options(int argc, char **argv, std::string &
     }
     if (a == "--unsafe-execution") {
       o.unsafe_execution = true;
+      continue;
+    }
+    if (a == "--session-backend" && i+1<argc) {
+      o.session_backend=argv[++i];
+      if(o.session_backend!="jsonl"&&o.session_backend!="memory"&&o.session_backend!="sqlite"){
+        err="Unknown session backend";
+        return {};
+      }
       continue;
     }
     if (a == "--session-dir" && i + 1 < argc) {

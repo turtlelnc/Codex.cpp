@@ -35,6 +35,25 @@ auto check =[&](bool ok,const char* what){std::cout <<(ok ? "PASS " : "FAIL ")<<
 }
 #include "settings_checks.inc"
 {
+  Session active, replay;
+  active.store = replay.store = std::make_shared<MemorySessionStore>();
+  std::string error;
+  std::vector<std::string> events;
+  active.events.listeners.emplace_back([&](const std::string &line){ events.push_back(*json_string_field(line,"type")); });
+  check(init_session(active,root,false,{},error),"Open memory journal");
+  {
+    ManagedTurn turn(active,"hello","read-only",false);
+    turn.delta("model.delta","world");
+    turn.complete("world");
+  }
+  check(events==std::vector<std::string>{"session.started","turn.started","model.delta","turn.completed"},
+        "Managed executor lifecycle");
+  check(active.items.size()==2 && active.checkpoint_items(active.items) &&
+        init_session(replay,root,false,active.id,error) && replay.items==active.items &&
+        replay.pending_turn().first.empty() && replay.transcript==active.transcript &&
+        !fs::exists(active.events_path),"Memory journal replay and isolation");
+}
+{
   Session history;
   const std::string image = "data:image/png;base64,AAAA";
   append_tool_images(history.items, {"preview_screenshot", "shot", "{}"}, {0, "ok", {image}});

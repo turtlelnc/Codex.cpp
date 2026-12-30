@@ -34,7 +34,9 @@ struct App {
   std::unique_ptr<Child> child;
   bool busy = false, stopping = false;
   std::string sid, error, draft, reasoning_draft, permission = "workspace", active = "codex", pending_id;
-  J model_activity = obj();
+  J model_activity = obj(), task_controls = obj();
+  std::string task_owner, task_channel;
+  std::set<std::string> active_tasks, retried_tasks;
   J pending, events = arr(), messages = arr(), submissions = obj(),
              registry = obj({{"providers", arr()}, {"active", str("codex")}});
   Options options;
@@ -640,7 +642,7 @@ struct App {
     return (design ? (proposal ? "design-plan:" : "design:") : "") + digest(prompt);
   }
   void start(const std::string &prompt, const std::string &rid, bool login = false, bool design = false,
-             bool proposal = false, const std::string &step_override = "", const J& preferences = J{}) {
+             bool proposal = false, const std::string &step_override = "", const J& preferences = J{}, const std::string &actor = "") {
     require(!busy, "A task is already running");
     if (!login) {
       require(!trim(prompt).empty() && prompt.size() <= 64000 && prompt.find('\0') == std::string::npos,
@@ -670,6 +672,13 @@ struct App {
     if (design)
       args.push_back("--design");
     auto environment = secrets;
+    task_channel = entropy();
+    task_owner = actor;
+    task_controls = obj();
+    active_tasks.clear();
+    retried_tasks.clear();
+    environment["CODEX_CPP_TASK_CHANNEL"] = task_channel;
+    environment["CODEX_CPP_FLOW_SCOPE"] = digest(actor);
     environment["CODEX_CPP_AGENT_GROUP"] = flag(preferences,"subagents") && !side_mode && !suggestion_mode
         ? json_dump(field(preferences,"agent_group",default_agents())) : "off";
     environment["CODEX_CPP_PROVIDER_HOME"] = home.u8string();
@@ -771,9 +780,22 @@ struct App {
                 pending = J{};
                 pending_id.clear();
               }
+              if (kind == "task.state") {
+                const auto task = text(payload, "id");
+                if (flag(payload, "controllable") && text(payload, "status") == "running")
+                  active_tasks.insert(task);
+                else
+                  active_tasks.erase(task);
+              }
               events.items.push_back(*event);
-              if (events.items.size() > 100)
-                events.items.erase(events.items.begin());
+              // A paused leaf must remain resumable even after many sibling events.
+              if (events.items.size() > 100) {
+                auto oldest = std::find_if(events.items.begin(), events.items.end(), [&](const J &entry) {
+                  auto data = entry.get("payload");
+                  return !data || !flag(*data, "controllable") || !active_tasks.count(text(*data, "id"));
+                });
+                if (oldest != events.items.end()) events.items.erase(oldest);
+              }
             }
           }
           if (!running) {
@@ -801,6 +823,9 @@ struct App {
         child->terminate();
         child.reset();
       }
+      std::error_code cleanup_error;
+      fs::remove(auth_home/("task-"+task_channel+".json"),cleanup_error);
+      task_channel.clear();
       busy = false;
       model_activity = obj();
       pending = J{};
@@ -1055,12 +1080,31 @@ struct App {
       require(options.provider != "custom" || !display_model.empty(), "Select a model before sending");
       const auto preferences = ui_preferences(actor);
       options.carry_reasoning = flag(preferences, "carry_reasoning");
-      start(prompt, rid, false, design, proposal, text(preferences, "max_steps"),preferences);
+      start(prompt, rid, false, design, proposal, text(preferences, "max_steps"), preferences, actor);
       return obj({{"submitted", boolean(true)}});
     }
     if (op == "login") {
       start("", "", true);
       return obj({{"started", boolean(true)}});
+    }
+    if (op == "task_control") {
+      require(busy && !task_channel.empty() && task_owner == actor &&
+                  sid == text(request, "expected_session"),
+              "Only the current task owner can control it");
+      auto id = text(request, "task_id"), action = text(request, "action");
+      require(identifier(id) &&
+                  (action == "cancel" || action == "pause" || action == "resume" || action == "retry"),
+              "Invalid task action");
+      require(active_tasks.count(id), "Task finished or unavailable");
+      require(text(task_controls, id) != "cancel", "Cancellation already requested");
+      require(action != "retry" || !retried_tasks.count(id), "Only one manual retry per task");
+      auto next = task_controls;
+      next.fields[id] = str(action);
+      atomic_save(auth_home / ("task-" + task_channel + ".json"), next);
+      task_controls = std::move(next);
+      if (action == "retry")
+        retried_tasks.insert(id);
+      return obj({{"action", str(action)}});
     }
     if (op == "stop") {
       if (request.get("expected_session"))

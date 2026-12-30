@@ -30,7 +30,11 @@ static void edit_agent_group(TuiRenderer &ui, native_web::App &app) {
                                        "Group tools: " + list(field(config, "tools")),
                                        "Add agent",
                                        "Save and close",
-                                       "Cancel"};
+                                       "Cancel",
+                                       "Scheduling: " + text(config, "schedule", "auto"),
+                                       "Input budget: " + text(config, "input_budget", "1000000"),
+                                       "Workflows (" +
+                                           std::to_string(field(config, "workflows").fields.size()) + ")"};
     for (auto &n : nodes)
       labels.push_back(text(n, "id") + " / " + text(n, "provider") + " / " + text(n, "model") + " -> " +
                        list(field(n, "children")));
@@ -73,7 +77,55 @@ static void edit_agent_group(TuiRenderer &ui, native_web::App &app) {
         RemoteTeamConsole::view(ui, "Cannot save", e.what());
       }
     } else {
-      auto &n = nodes[action - 7];
+      if (action == 7) {
+        std::vector<std::string> modes = {"auto", "serial", "parallel"};
+        int chosen = ui.choose("Scheduling", modes);
+        if (chosen >= 0)
+          config.fields["schedule"] = str(modes.at(chosen));
+        continue;
+      }
+      if (action == 8) {
+        auto limit =
+            ui.form_input("Delegated input tokens per turn", text(config, "input_budget", "1000000"));
+        if (limit)
+          config.fields["input_budget"] = str(*limit);
+        continue;
+      }
+      if (action == 9) {
+        auto flows = field(config, "workflows", obj());
+        std::vector<std::string> names = {"Create workflow"};
+        for (const auto &item : flows.fields)
+          names.push_back(item.first);
+        int which = ui.choose("Workflows", names);
+        if (which < 0)
+          continue;
+        auto name = which ? std::optional<std::string>{names[which]} : ui.form_input("Workflow name", "");
+        if (!name || !identifier(*name))
+          continue;
+        auto steps = field(flows, *name, arr());
+        int op = which ? ui.settings_menu(*name, RemoteTeamConsole::pretty(steps),
+                                          {"Edit steps", "Delete", "Back"})
+                       : 0;
+        if (op == 1)
+          flows.fields.erase(*name);
+        else if (op == 0) {
+          auto raw = ui.form_input(
+              "Steps (JSON array)",
+              which ? json_dump(steps)
+                    : R"([{"id":"draft","type":"agent","agent":"helper","prompt":"Analyze the task"}])");
+          if (!raw)
+            continue;
+          auto parsed = parse_json(*raw, DuplicateKeys::Reject);
+          if (!parsed || parsed->kind != J::Array) {
+            RemoteTeamConsole::view(ui, "Workflow", "Invalid JSON array");
+            continue;
+          }
+          flows.fields[*name] = *parsed;
+        }
+        config.fields["workflows"] = flows;
+        continue;
+      }
+      auto &n = nodes[action - 10];
       int k = ui.settings_menu(text(n, "id"), RemoteTeamConsole::pretty(n),
                                {"Provider", "Model", "Instructions", "Allowed tools", "Direct child IDs",
                                 "Custom tool name", "Remove", "Back"});
@@ -100,7 +152,7 @@ static void edit_agent_group(TuiRenderer &ui, native_web::App &app) {
         edit(n, "tool", "Tool name after agent_ (blank uses subagent)");
       else if (k == 6 && nodes.size() > 1) {
         auto id = text(n, "id");
-        nodes.erase(nodes.begin() + action - 7);
+        nodes.erase(nodes.begin() + action - 10);
         for (auto &other : nodes)
           if (other.get("children")) {
             auto &children = other.fields["children"].items;
