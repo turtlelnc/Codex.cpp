@@ -1,5 +1,50 @@
 // Included in Workflow. Only leaf network requests cross threads. The caller
 // owns approvals, plugins with mutable state, journaling and presentation.
+// No UI, plugin preparation or workspace operations on provider threads.
+struct HostQueue {
+  std::mutex mutex;
+  std::deque<std::packaged_task<void()>> calls;
+  std::atomic<bool> stopped{false};
+  void dispatch(std::function<void()> fn) {
+    std::packaged_task<void()> task(std::move(fn));
+    auto result = task.get_future();
+    {
+      std::lock_guard<std::mutex> guard(mutex);
+      if (stopped)
+        throw std::runtime_error("Scheduler closed");
+      calls.push_back(std::move(task));
+    }
+    result.get();
+  }
+  void drain() {
+    std::deque<std::packaged_task<void()>> ready;
+    {
+      std::lock_guard<std::mutex> guard(mutex);
+      ready.swap(calls);
+    }
+    for (auto &f : ready)
+      f();
+  }
+  void close() {
+    std::lock_guard<std::mutex> guard(mutex);
+    stopped = true;
+    calls.clear(); // release any futures waiting for a host that is unwinding
+  }
+};
+bool concurrent_leaf(const J &node) const {
+  auto tools = parse_json(specs(node, false));
+  if (!tools)
+    return false;
+  for (const auto &tool : tools->items) {
+    const auto name = text(tool, "name");
+    if (name != "read_file" && name != "list_dir")
+      return false;
+    auto actual = router.find(name);
+    if (!actual || actual->is_shell() || actual->mutates())
+      return false;
+  }
+  return true;
+}
 struct Assignment {
   std::string agent, task;
 };
@@ -67,32 +112,42 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
     auto path = own_auth_path().parent_path() / ("task-" + channel + ".json");
     return text(read_json(path), ids[i]);
   };
+  HostQueue host;
   auto invoke = [&](size_t i, bool worker) -> ToolResult {
     try {
-      auto poll = [&]() {
-        if (worker && control) {
-          const auto command = action(i);
-          if (command == "cancel" || command == "retry")
+      bool retried = false;
+      for (;;) {
+        auto interrupted = [&](const std::string &command) {
+          return command == "cancel" || (command == "retry" && !retried);
+        };
+        auto poll = [&]() {
+          if (host.stopped || (worker && control && interrupted(action(i))))
             throw std::runtime_error("Task interrupted");
+        };
+        ToolResult result;
+        try {
+          result =
+              run(agents.at(jobs[i].agent), jobs[i].task, policy, worker ? &host : nullptr, metrics[i], poll);
+        } catch (const std::exception &) {
+          if (!worker || !control || !interrupted(action(i)))
+            throw;
+          result = {125, "Interrupted by user"};
         }
-      };
-      auto r = run(agents.at(jobs[i].agent), jobs[i].task, policy, worker, metrics[i], poll);
-      // A pause holds delivery, without blocking the provider socket.
-      if (worker && control) {
+        if (!worker || !control || cancelled)
+          return result;
         auto command = action(i);
-        while (command == "pause" && !cancelled) {
+        while (command == "pause" && !cancelled && !host.stopped) {
           std::this_thread::sleep_for(std::chrono::milliseconds(100));
           command = action(i);
         }
+        if (cancelled || host.stopped)
+          return {130, "Interrupted"};
         if (command == "cancel")
           return {125, "Cancelled by user"};
-        if (command == "retry" && !cancelled)
-          return run(agents.at(jobs[i].agent), jobs[i].task, policy, true, metrics[i], [&]() {
-            if (action(i) == "cancel")
-              throw std::runtime_error("Cancelled");
-          });
+        if (command != "retry" || retried)
+          return result;
+        retried = true;
       }
-      return r;
     } catch (const std::exception &e) {
       return {2, e.what()};
     }
@@ -111,11 +166,18 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
     const size_t start = i;
     std::map<std::string, int> hosts;
     std::vector<std::future<ToolResult>> pending;
+    struct StopOnFailure {
+      HostQueue &host;
+      int depth = std::uncaught_exceptions();
+      ~StopOnFailure() {
+        if (std::uncaught_exceptions() > depth)
+          host.close();
+      }
+    } guard{host};
     while (parallel && i < jobs.size() && pending.size() < width) {
       const auto &node = agents.at(jobs[i].agent);
       auto api = client(node);
-      if (api.chatgpt_auth || specs(node, api.style == ApiStyle::ChatCompletions) != "[]" ||
-          ++hosts[api.base_url] > 2)
+      if (api.chatgpt_auth || !concurrent_leaf(node) || ++hosts[api.base_url] > 2)
         break;
       report(ids[i], jobs[i].agent, "running", metrics[i], control, jobs[i].task);
       pending.emplace_back(std::async(std::launch::async, invoke, i, true));
@@ -130,6 +192,7 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
       finish(i++);
     } else {
       for (size_t waiting = pending.size(); waiting;) {
+        host.drain();
         for (size_t j = 0; j < pending.size(); ++j) {
           if (!pending[j].valid() ||
               pending[j].wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)

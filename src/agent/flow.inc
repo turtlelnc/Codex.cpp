@@ -122,16 +122,41 @@ struct FlowRun {
     }
     auto &session = group.session;
     const auto path = session.dir / (session.id + ".flow-" + digest(name).substr(0, 16) + ".json");
+    // Bind resumable state to the session and the effective destinations,
+    // without storing provider credentials in the checkpoint.
+    J destinations = arr();
+    for (auto &node : group.config.get("agents")->items) {
+      auto provider = text(node, "provider", "current");
+      if (provider == "current" || provider == "codex")
+        continue;
+      if (auto providers = group.registry.get("providers"))
+        for (const auto &saved : providers->items)
+          if (text(saved, "id") == provider)
+            destinations.items.push_back(obj({{"id", str(provider)},
+                                              {"base_url", field(saved, "base_url")},
+                                              {"api", field(saved, "api")}}));
+    }
     const auto signature =
-        digest(json_dump(group.config) + "\n" + sandbox_name(policy.sandbox) + "\n" + group.current.base_url +
-               "\n" + group.current.model + "\n" + getenv_or("CODEX_CPP_FLOW_SCOPE"));
+        digest(json_dump(obj({{"session", str(session.id)},
+                              {"workflow", str(name)},
+                              {"configuration", group.config},
+                              {"sandbox", str(sandbox_name(policy.sandbox))},
+                              {"approval", boolean(policy.approval == ApprovalPolicy::OnRequest)},
+                              {"base_url", str(group.current.base_url)},
+                              {"model", str(group.current.model)},
+                              {"chat", boolean(group.current.style == ApiStyle::ChatCompletions)},
+                              {"codex", boolean(group.current.chatgpt_auth)},
+                              {"destinations", destinations},
+                              {"scope", str(getenv_or("CODEX_CPP_FLOW_SCOPE"))}})));
     size_t cursor = 0;
     if (mode == "resume") {
       auto file = session.store->open(path);
       std::string line;
       std::getline(*file, line);
       auto parsed = parse_json(line, DuplicateKeys::Reject);
-      require(parsed && parsed->kind == J::Object, "Missing or corrupt workflow checkpoint");
+      require(parsed && parsed->kind == J::Object && field(*parsed, "values").kind == J::Object &&
+                  field(*parsed, "task").kind == J::String,
+              "Missing or corrupt workflow checkpoint");
       auto &saved = *parsed;
       require(text(saved, "signature") == signature && text(saved, "state") == "ready" && task.empty(),
               "No safe checkpoint for this session, workflow and policy");
@@ -161,6 +186,10 @@ struct FlowRun {
     for (; cursor < plan.items.size(); ++cursor) {
       const auto &step = plan.items[cursor];
       auto id = text(step, "id"), type = text(step, "type");
+#if !defined(_WIN32)
+      if (tui_interrupt_requested)
+        group.cancelled = true;
+#endif
       if (group.cancelled)
         throw std::runtime_error("Workflow cancelled");
       auto test = field(step, "if");

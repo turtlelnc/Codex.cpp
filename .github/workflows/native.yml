@@ -195,8 +195,11 @@ jobs:
         with:
           node-version: 22
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap curl git
-      - run: cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release
+      - run: sudo apt-get install -y libsqlite3-dev
+      - run: cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release -DCODEX_SQLITE=ON
       - run: cmake --build build-core --target codex-core-test codex-self-test codex-transport-test --parallel 2
+      - run: cmake --build build-core --target codex-cpp plugin-demo --parallel 2
+      - run: node tests/session_backend_test.cjs build-core/codex-cpp build-core/plugin-demo/plugin.json
       - run: ./build-core/codex-core-test
       - run: node tests/http_transport_test.cjs build-core/codex-transport-test
       - shell: bash

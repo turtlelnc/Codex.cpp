@@ -280,7 +280,9 @@ struct Session {
       auto type = e->get("type"), payload = e->get("payload");
       if (type && type->str() == "turn.started" && payload) {
         auto task = payload->get("task"), sandbox = payload->get("sandbox");
-        pending = {task ? task->str() : "", sandbox ? sandbox->str() : ""};
+        // Workflows resume through their typed cursor, never a model continuation.
+        if(task && task->str().rfind("/workflow ",0)==0) pending={};
+        else pending = {task ? task->str() : "", sandbox ? sandbox->str() : ""};
       } else if (type && type->str() == "turn.completed" && payload) {
         auto status = payload->get("status");
         if (status && status->str() == "completed")

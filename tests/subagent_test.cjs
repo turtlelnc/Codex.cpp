@@ -26,6 +26,12 @@ const provider = http.createServer(async (req,res) => {
     await new Promise(r=>setTimeout(r,body.model==='left'?160:90));
     --active;
   }
+  if(body.tools?.some(t=>t.name==='read_file') && ['left','right'].includes(body.model)
+     && body.input.at(-1).role==='user'){
+    res.end(JSON.stringify({output:[{type:'function_call',name:'read_file',
+      call_id:'read-'+body.model,arguments:JSON.stringify({path:'fixture.txt'})}]}));
+    return;
+  }
   if(body.messages) {
     const call={name:'agent_proof',call_id:'nested',arguments:JSON.stringify({task:'verify'})};
     const message=body.messages.at(-1).role==='tool'
@@ -148,6 +154,7 @@ async function wait(fn) {
   await control('left','cancel','wrong',400);
   await control('left','pause');
   await control('right','cancel');
+  await control('right','resume',snapshot.session_id,400);
   hold=false;
   await wait(async()=> (await rpc('snapshot')).events.some(e=>e.type==='task.state'&&e.payload.status==='cancelled'));
   assert.equal((await rpc('snapshot')).busy,true);
@@ -156,6 +163,40 @@ async function wait(fn) {
   const reports=JSON.parse(calls.at(-1).body.input.at(-1).output);
   assert.deepEqual(reports.map(r=>r.exit_code),[0,125]);
   await control('left','retry',snapshot.session_id,400);
+  hold=true;
+  const retryStart=calls.length;
+  await rpc('send',{text:'retry once',request_id:'retry-once'});
+  await wait(async()=>{
+    snapshot=await rpc('snapshot');
+    running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
+    return running.length===2;
+  });
+  await control('left','retry');
+  await control('left','retry',snapshot.session_id,400);
+  hold=false;
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  assert.equal(calls.slice(retryStart).filter(c=>c.body.model==='left').length,2);
+  fs.writeFileSync(path.join(root,'fixture.txt'),'READ_ONLY_FIXTURE');
+  for(const n of fan.agents.slice(1)) n.tools=['read_file'];
+  await rpc('preferences_save',{agent_group:fan});
+  peak=0;
+  const readStart=calls.length;
+  await send('readbatch');
+  assert.equal(peak,2);
+  const reads=calls.slice(readStart).filter(c=>c.body.input.at(-1).type==='function_call_output' && c.body.model!=='lead');
+  assert.equal(reads.length,2);
+  for(const {body} of reads){
+    assert.equal(body.input.at(-1).call_id,'read-'+body.model);
+    assert.match(body.input.at(-1).output,/READ_ONLY_FIXTURE/);
+  }
+  fan.schedule='serial';
+  fan.workflows={series:[{id:'pair',type:'parallel',tasks:['left','right'].map(agent=>({agent,prompt:'inspect'}))}]};
+  await rpc('preferences_save',{agent_group:fan});
+  peak=0;
+  await send('/workflow run series sample');
+  assert.equal(peak,1);
+  for(const n of fan.agents.slice(1)) n.tools=[];
+  fan.schedule='auto';
   const flow=[
     {id:'check',type:'agent',agent:'left',prompt:'retry-test',retry:1},
     {id:'ok',type:'condition',from:'check',key:'approved',equals:true},
@@ -172,6 +213,12 @@ async function wait(fn) {
   await send('/workflow run audit sample');
   assert.equal(retries,2);
   assert.equal(calls.length,begin+2);
+  await rpc('preferences_save',{agent_group:{...fan,prompt:'changed instructions'}});
+  await rpc('send',{text:'/workflow resume audit',request_id:'changed'});
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  assert.match((await rpc('snapshot')).error,/No safe checkpoint/);
+  assert.equal(calls.length,begin+2);
+  await rpc('preferences_save',{agent_group:fan});
   await send('/workflow resume audit');
   assert.equal(calls.length,begin+3);
   assert.equal(calls.at(-1).body.model,'right');
@@ -186,6 +233,30 @@ async function wait(fn) {
   const from=calls.length;
   await send('/workflow run wrapped hello');
   assert.deepEqual(calls.slice(from).map(c=>c.body.model),['left','right','right']);
+  const review=JSON.parse(fs.readFileSync(path.join(__dirname,'../examples/workflows/review.json'),'utf8'));
+  const example=structuredClone(initial.agent_group);
+  example.agents.find(n=>n.id==='helper').model='left';
+  example.workflows={review};
+  await rpc('preferences_save',{agent_group:example});
+  const startExample=calls.length;
+  await send('/workflow run review sample');
+  await send('/workflow resume review');
+  assert.equal(calls.length-startExample,3);
+  assert((await rpc('snapshot')).events.some(e=>e.type==='task.state'&&e.payload.status==='skipped'));
+  // Stop during a write approval. No automatic replay of an ambiguous mutation.
+  const writer=structuredClone(fan);
+  writer.agents[0].tools=['write_file'];
+  writer.workflows={write:[{id:'save',type:'tool',tool:'write_file',
+    arguments:{path:'should-not-exist.txt',content:'interrupted'}}]};
+  await rpc('preferences_save',{agent_group:writer});
+  await rpc('send',{text:'/workflow run write',request_id:'write-start'});
+  await wait(async()=>!!(await rpc('snapshot')).pending?.call_id);
+  await rpc('stop');
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  await rpc('send',{text:'/workflow resume write',request_id:'write-resume'});
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  assert.match((await rpc('snapshot')).error,/No safe checkpoint/);
+  assert(!fs.existsSync(path.join(root,'should-not-exist.txt')));
   await rpc('preferences_save',{agent_group:group});
   if(process.argv.includes('--browser')){
     browser=await require('playwright').chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium'});
@@ -214,7 +285,7 @@ async function wait(fn) {
   assert.equal((await rpc('preferences')).subagents,false);
   await send('disabled');
   assert(!calls.at(-1).body.tools.some(t=>t.name==='subagent'));
-  console.log('PASS nested delegation, provider isolation, typed history, cycle rejection and disable');
+  console.log('PASS agent isolation, concurrent reads, serialized execution, controls, typed workflows and safe resume');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
   hold=false;
   if(browser)await browser.close();

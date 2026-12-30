@@ -159,7 +159,7 @@ struct Workflow {
     };
     for (auto &spec : all->items) {
       auto name = text(chat ? field(spec, "function") : spec, "name");
-      if (name != "subagent" && allowed(node, name)) {
+      if (name != "subagent" && name != "subagent_batch" && allowed(node, name)) {
         require(identifier(name) && name.size() <= 64, "Invalid provider tool name: " + name);
         result.items.push_back(std::move(spec));
       }
@@ -266,23 +266,30 @@ struct Workflow {
     }
   }
 
-  ToolResult run(const J &node, const std::string &task, const RuntimePolicy &policy, bool worker,
+  ToolResult run(const J &node, const std::string &task, const RuntimePolicy &policy, HostQueue *worker,
                  Metrics &metrics, const std::function<void()> &poll) {
     auto api = client(node);
     api.on_activity = {};
     const bool chat = api.style == ApiStyle::ChatCompletions;
-    bool workspace_tools = false;
-    auto tools = specs(node, chat, &workspace_tools);
-    auto prompt =
-        "You are a delegated agent. Complete the assigned task and report findings to your lead.\n" +
-        instructions(node);
-    // Do not forward the lead's goal, project memory or conversation.
-    std::string context;
-    if (workspace_tools) {
-      auto bundle = PromptBuilder{opt.root, policy, api, false, {}, {}}.build();
-      context = bundle.contextual_user_prefix + "\n\n";
-      prompt = bundle.developer_instructions + "\n\n" + prompt;
-    }
+    std::string tools, prompt, context;
+    auto prepare_request = [&]() {
+      bool workspace_tools = false;
+      tools = specs(node, chat, &workspace_tools);
+      prompt = "You are a delegated agent. Complete the assigned task and report findings to your lead.\n" +
+               instructions(node);
+      if (workspace_tools) {
+        auto effective = policy;
+        if (worker)
+          effective.sandbox = SandboxMode::ReadOnly;
+        auto bundle = PromptBuilder{opt.root, effective, api, false, {}, {}}.build();
+        context = bundle.contextual_user_prefix + "\n\n";
+        prompt = bundle.developer_instructions + "\n\n" + prompt;
+      }
+    };
+    if (worker)
+      worker->dispatch(prepare_request);
+    else
+      prepare_request();
     Session history;
     history.items.push_back(json_dump(obj({{"role", str("user")}, {"content", str(context + task)}})));
     const auto label = "SubAgent " + text(node, "id") + " · " + api.model;
@@ -322,8 +329,12 @@ struct Workflow {
       metrics.output += estimate_tokens(response->text.value_or("")) + estimate_tokens(reasoning);
       for (const auto &c : response->calls)
         metrics.output += estimate_tokens(c.arguments);
-      if (worker && !response->calls.empty())
-        return {126, "Tools unavailable for this assignment"};
+      if (worker)
+        for (const auto &c : response->calls)
+          if ((c.name != "read_file" && c.name != "list_dir") || !allowed(node, c.name))
+            return {126, "Tools unavailable for this assignment"};
+      if (response->calls.empty() && trim(response->text.value_or("")).empty())
+        return {2, label + " returned no answer"};
       if (response->calls.empty())
         return {0, label + "\n" + response->text.value_or("")};
       if (chat && has_reasoning)
@@ -339,7 +350,20 @@ struct Workflow {
                                                {"arguments", str(c.arguments)}})));
       std::vector<std::string> observations;
       for (auto &c : response->calls) {
-        auto result = execute(node, c, policy);
+        ToolResult result;
+        if (worker) {
+          worker->dispatch([&]() {
+            poll();
+            if (cancelled) {
+              result = {130, "Interrupted"};
+              return;
+            }
+            auto readonly = policy;
+            readonly.sandbox = SandboxMode::ReadOnly;
+            result = execute(node, c, readonly);
+          });
+        } else
+          result = execute(node, c, policy);
         if (result.exit_code == 130)
           return result;
         history.items.push_back(json_dump(obj({{"type", str("function_call_output")},

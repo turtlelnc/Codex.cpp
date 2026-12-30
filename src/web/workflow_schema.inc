@@ -53,7 +53,9 @@ static J compile_flow(const J &group, const std::string &name) {
             obj({{"id", str(prefix + id)}, {"type", str("alias")}, {"from", field(plan.items.back(), "id")}});
         plan.items.push_back(alias);
       } else {
-        allow({"if", "inputs"});
+        allow({"if"});
+        if (type == "agent" || type == "parallel" || type == "join")
+          allow({"inputs"});
         if (step.get("if")) {
           auto &test = step.fields["if"];
           require(test.kind == J::Object && test.fields.size() == 2 && test.get("equals"),
