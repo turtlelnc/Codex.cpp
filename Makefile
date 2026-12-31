@@ -38,7 +38,8 @@ generated := $(output)/generated
 
 packages := libgit2 libcurl >= 7.85
 ifeq ($(executable_suffix),)
-packages += libcrypto
+packages += libcrypto zlib
+mini_sources := digest index object pack tree log status diff untracked
 endif
 ifeq ($(SQLITE),1)
 packages += sqlite3 >= 3.31
@@ -62,7 +63,7 @@ dependency_probe := 1
 DEPS_LIBS := $(shell $(PKG_CONFIG) $(static_pkg_flag) --libs '$(packages)' 2>/dev/null)
 endif
 
-common_cppflags := -I. $(DEPS_CFLAGS) $(sqlite_flags)
+common_cppflags := $(if $(mini_sources),-DCODEX_MINIGIT_READ=1) -I. $(DEPS_CFLAGS) $(sqlite_flags)
 common_cxxflags := -std=c++17 $(config_flags) -pthread
 common_cflags := -std=c11 $(config_flags) -pthread
 miniweb_cppflags := -D_GNU_SOURCE -Iminiweb/src -Iminiweb/third_party -Iminiweb/third_party/quickjs
@@ -74,7 +75,7 @@ quickjs_sources := $(addprefix miniweb/third_party/quickjs/,quickjs.c dtoa.c lib
 core_objects := $(addprefix $(objects)/,$(core_sources:.cpp=.o))
 http_objects := $(addprefix $(objects)/,$(http_sources:.cpp=.o))
 miniweb_objects := $(addprefix $(objects)/,$(miniweb_sources:.cpp=.o) $(quickjs_sources:.c=.o))
-runtime_objects := $(core_objects) $(http_objects) $(miniweb_objects) $(objects)/minigit/repository.o $(objects)/generated/resources.o $(objects)/generated/prelude.o
+runtime_objects := $(core_objects) $(http_objects) $(miniweb_objects) $(addprefix $(objects)/minigit/,$(addsuffix .o,repository $(mini_sources))) $(objects)/generated/resources.o $(objects)/generated/prelude.o
 
 application := $(output)/codex-cpp$(executable_suffix)
 core_test := $(output)/codex-core-test$(executable_suffix)

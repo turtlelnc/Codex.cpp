@@ -1,3 +1,6 @@
+#include "diff.h"
+#include "log.h"
+#include "untracked.h"
 #include "index.h"
 #include "tree.h"
 
@@ -47,17 +50,30 @@ int main(int argc, char **argv) {
   try {
     if (argc < 3 || argc > 4 ||
         !(std::string_view(argv[1]) == "ls-tree" ||
+          std::string_view(argv[1]) == "log" ||
+          (argc == 3 && (std::string_view(argv[1]) == "status" || std::string_view(argv[1]) == "diff")) ||
           (argc == 4 && std::string_view(argv[1]) == "show") ||
           (argc == 3 && std::string_view(argv[1]) == "ls-files"))) {
       std::cerr << "Usage: minigit ls-tree REPO [DIRECTORY] | minigit ls-files REPO | minigit show REPO FILE\n"
-                   "Listings emit NUL-delimited records.\n";
+                   "minigit status REPO | minigit log REPO [REF] | minigit diff REPO\nListings emit NUL-delimited records.\n";
       return 2;
     }
 #ifdef _WIN32
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) throw minigit::Error("Cannot set binary output");
 #endif
     const auto repo = minigit::Repository::open(std::filesystem::u8path(argv[2]));
-    if (std::string_view(argv[1]) == "ls-tree") {
+    const std::string_view op(argv[1]);
+    if (op == "status") {
+      for (const auto &entry : minigit::worktree_status(repo))
+        std::cout << entry.flags << '\t' << entry.path << '\0';
+    } else if (op == "log") {
+      for (const auto &entry : minigit::read_log(repo, argc == 4 ? argv[3] : "HEAD", 100))
+        std::cout << entry.id << '\t' << entry.summary << '\0';
+    } else if (op == "diff") {
+      const auto patch = minigit::worktree_diff(repo);
+      if (patch.truncated) throw minigit::Error("Diff exceeds output limits");
+      std::cout << patch.text;
+    } else if (op == "ls-tree") {
       list_tree(repo, argc == 4 ? argv[3] : "");
     } else if (std::string_view(argv[1]) == "show") {
       show_file(repo, argv[3]);

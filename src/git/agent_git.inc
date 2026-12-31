@@ -196,7 +196,18 @@ void apply(const fs::path &root, const J &args) {
   std::cout << json_dump(obj({{"applied", boolean(true)}, {"files", number(git_diff_num_deltas(raw_diff))}}))
             << '\n';
 }
-int operate(const fs::path &root, const std::string &tool, const J &args, bool minigit_branches = false) {
+int log_limit(const J &args) {
+  const auto *limit = args.get("limit");
+  require(limit && limit->kind == J::Other, "Expected integer limit");
+  require(!limit->value.empty() && limit->value.size() <= 3 &&
+              std::all_of(limit->value.begin(), limit->value.end(),
+                          [](unsigned char c) { return std::isdigit(c); }),
+          "Expected integer limit");
+  int count = std::stoi(limit->value);
+  require(count >= 1 && count <= 100, "limit must be 1..100");
+  return count;
+}
+int operate(const fs::path &root, const std::string &tool, const J &args, bool native_read = false) {
   if (tool == "apply_patch") {
     apply(root, args);
     return 0;
@@ -222,14 +233,61 @@ int operate(const fs::path &root, const std::string &tool, const J &args, bool m
   } else
     require(std::set<std::string>{"status", "diff", "log", "branches"}.count(op),
             "Unsupported Git read operation");
-  if (minigit_branches && !write && op == "branches") {
+#ifndef CODEX_MINIGIT_READ
+  native_read = native_read && op == "branches";
+#endif
+  if (native_read && !write) {
     const auto metadata = root / ".git";
     require(fs::is_directory(fs::symlink_status(metadata)) &&
                 !fs::exists(fs::symlink_status(metadata / "commondir")),
-            "MiniGit branches require a workspace-local .git directory");
+            "MiniGit reads require a workspace-local .git directory");
     const auto repo = minigit::Repository::open(root);
     require(repo.work_tree() == root && repo.git_dir() == metadata && repo.common_dir() == metadata,
             "Git tools require the current workspace repository");
+#ifdef CODEX_MINIGIT_READ
+    const auto include = [](std::string_view path) { return !protected_path(fs::u8path(path)); };
+    if (op == "diff") {
+      const auto patch = minigit::worktree_diff(repo, [&](std::string_view path) {
+        if (!include(path) || sensitive_path(root / fs::u8path(path)))
+          return false;
+        safe_path(root, std::string(path));
+        return true;
+      });
+      const bool valid = valid_utf8(patch.text);
+      std::cout << json_dump(obj({{"head", str(patch.head)},
+                                  {"backend", str("minigit")},
+                                  {"diff", str(valid ? patch.text : "[Non-UTF-8 diff omitted]")},
+                                  {"truncated", boolean(patch.truncated || !valid)}}))
+                << '\n';
+      return 0;
+    }
+    if (op == "status") {
+      const auto changes = minigit::worktree_status(repo, include, true);
+      std::vector<J> entries;
+      for (const auto &entry : changes) {
+        if (entries.size() == 1000)
+          break;
+        require(valid_utf8(entry.path), "Non-UTF-8 Git path");
+        entries.push_back(obj({{"path", str(entry.path)}, {"flags", number(entry.flags)}}));
+      }
+      std::cout << json_dump(obj({{"head", str(repo.head().object_id.value_or(""))},
+                                  {"entries", arr(entries)},
+                                  {"truncated", boolean(changes.size() > 1000)}}))
+                << '\n';
+      return 0;
+    }
+    if (op == "log") {
+      const auto count = log_limit(args);
+      const auto head = repo.head().object_id.value_or("");
+      std::vector<J> commits;
+      if (!head.empty())
+        for (const auto &entry : minigit::read_log(repo, reference.empty() ? "HEAD" : reference, count))
+          commits.push_back(
+              obj({{"id", str(entry.id)}, {"summary", str(bounded_text(entry.summary, 1000))}}));
+      std::cout << json_dump(obj({{"head", str(head)}, {"commits", arr(commits)}})) << '\n';
+      return 0;
+    }
+#endif
     for (const auto &[name, id] : repo.branch_tips())
       std::cout << name << ' ' << id << '\n';
     return 0;
@@ -295,14 +353,7 @@ int operate(const fs::path &root, const std::string &tool, const J &args, bool m
     return 0;
   }
   if (op == "log") {
-    const auto *limit = args.get("limit");
-    require(limit && limit->kind == J::Other, "Expected integer limit");
-    require(!limit->value.empty() && limit->value.size() <= 3 &&
-                std::all_of(limit->value.begin(), limit->value.end(),
-                            [](unsigned char c) { return std::isdigit(c); }),
-            "Expected integer limit");
-    int count = std::stoi(limit->value);
-    require(count >= 1 && count <= 100, "limit must be 1..100");
+    int count = log_limit(args);
     std::vector<J> commits;
     if (!head_before.empty()) {
       auto from = resolve(raw, reference.empty() ? "HEAD" : reference);
@@ -431,7 +482,9 @@ int agent_git_main(int argc, char **argv) {
     } runtime;
     auto root = fs::canonical(fs::u8path(argv[2]));
     return agent_git::operate(root, text(*request, "tool"), field(*request, "arguments"),
-                             flag(*request, "minigit_branches"));
+                              flag(*request, "minigit") ||
+                                  (flag(*request, "minigit_branches") &&
+                                   text(field(*request, "arguments"), "operation") == "branches"));
   } catch (const std::exception &error) {
     std::cerr << "libgit2 tool: " << error.what() << '\n';
     return 2;
@@ -447,10 +500,10 @@ ToolResult run_agent_tool(const std::string &tool, const std::string &arguments,
         return {126, "DENIED: " + *risk};
     auto parsed = parse_json(arguments);
     require(parsed && parsed->kind == J::Object, "Expected tool argument object");
-    const bool minigit_branches = tool == "git_read" && text(*parsed, "operation") == "branches" &&
-                                  getenv_or("CODEX_CPP_GIT_BACKEND") == "minigit";
-    auto frame = json_dump(obj({{"tool", str(tool)}, {"arguments", *parsed},
-                                {"minigit_branches", boolean(minigit_branches)}})) + "\n";
+    const bool native_read = tool == "git_read" && getenv_or("CODEX_CPP_GIT_BACKEND") == "minigit";
+    auto frame =
+        json_dump(obj({{"tool", str(tool)}, {"arguments", *parsed}, {"minigit", boolean(native_read)}})) +
+        "\n";
     require(frame.size() < 900000, "Tool request exceeds 900 KB");
     ManagedProcess worker;
     std::string why;

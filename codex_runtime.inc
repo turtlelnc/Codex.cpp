@@ -24,6 +24,11 @@
 // Model transport uses embedded libcurl; restricted execution also needs an OS sandbox.
 #include <algorithm>
 #include "minigit/repository.h"
+#ifdef CODEX_MINIGIT_READ
+#include "minigit/diff.h"
+#include "minigit/log.h"
+#include "minigit/untracked.h"
+#endif
 #include <array>
 #include <cerrno>
 #include <chrono>

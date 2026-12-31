@@ -11,10 +11,19 @@ make -C minigit -j2 test
 build-native/minigit/minigit ls-files .
 build-native/minigit/minigit ls-tree . src/agent
 build-native/minigit/minigit show . README.md
+build-native/minigit/minigit status .
+build-native/minigit/minigit log . HEAD~1
+build-native/minigit/minigit diff .
 make -C minigit interop  # optional comparison with Git, requires Python 3 and Git 2.29+
 ```
 
 The CLI takes a repository root or Git directory. Listings are binary, matching `git ls-files --stage -z` and `git ls-tree -z HEAD:<directory>`. Directory names are relative to the chosen tree. `show` writes raw committed file bytes, ignoring staged and working-copy changes. Paths are repository-relative with slash separators. Traversal never follows symbolic links or enters submodules. Use `libminigit.a` with the public headers for direct C++ access.
+
+## Working tree and history
+
+- `status` prints decimal flags from `status.h`, a tab, and the path, terminated by NUL. It compares HEAD, the index and the worktree without rename detection. Untracked scanning reads local `.git/info/exclude` and per-directory `.gitignore` files. Global exclusions, filters and all platform-specific Git pattern options are not supported. Submodule status uses the nested HEAD only.
+- `log` prints up to 100 NUL-terminated ID and summary pairs separated by a tab. Use full IDs, branch or tag names, and common parent selectors such as `HEAD^2`. Abbreviated IDs, reflogs and shallow history boundaries are unsupported.
+- `diff` compares HEAD with the final contents of tracked regular files. It rejects linked and unmerged entries, detects binary data by content and does not run custom drivers. The CLI refuses truncated patches. Agent responses report truncation at the 80,000-byte output limit or when internal processing limits are reached.
 
 ## Alternative CMake build
 
@@ -26,7 +35,7 @@ ctest --test-dir build/minigit --output-on-failure
 
 The standalone library uses OpenSSL Crypto and zlib. The fixture tests run without Git. With Git 2.29 or newer, CTest compares repository metadata and index entries against Git-created repositories in both object formats.
 
-The library supports Git's files ref backend, full worktree indexes (versions 2–4), loose objects and packs with v1 (SHA-1) or v2 indexes. Packed object reconstruction supports bounded offset deltas and reference deltas within the same pack. Reftable, split and sparse indexes, object or index writes, and worktree operations are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
+The library supports Git's files ref backend, full worktree indexes (versions 2–4), loose objects and packs with v1 (SHA-1) or v2 indexes. Packed object reconstruction supports bounded offset deltas and reference deltas within the same pack. Reftable, split and sparse indexes, object or index writes, and worktree writes are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
 
 Only open metadata you are authorized to read. A `.git` file or `commondir` can point outside the worktree. The reader rejects symlinks in loose ref paths and does not provide a filesystem sandbox. Metadata reads do not acquire Git locks or establish a snapshot. Concurrent changes can become visible between reads.
 

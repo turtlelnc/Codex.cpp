@@ -8,7 +8,7 @@ endif()
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(ZLIB REQUIRED)
 
-add_library(codex-minigit STATIC repository.cpp digest.cpp index.cpp object.cpp pack.cpp tree.cpp)
+add_library(codex-minigit STATIC repository.cpp digest.cpp index.cpp object.cpp pack.cpp tree.cpp log.cpp status.cpp diff.cpp untracked.cpp)
 target_link_libraries(codex-minigit PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
 target_compile_features(codex-minigit PUBLIC cxx_std_17)
 target_include_directories(codex-minigit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

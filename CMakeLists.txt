@@ -88,6 +88,11 @@ target_include_directories(codex-runtime INTERFACE "${codex_libgit2_SOURCE_DIR}/
 target_link_libraries(codex-runtime INTERFACE codex-http codex-protocol codex-git-metadata Threads::Threads libgit2package CURL::libcurl codex-resources ${CMAKE_DL_LIBS})
 if(NOT WIN32)
   find_package(OpenSSL REQUIRED)
+  find_package(ZLIB REQUIRED)
+  target_sources(codex-git-metadata PRIVATE minigit/digest.cpp minigit/index.cpp minigit/object.cpp
+    minigit/pack.cpp minigit/tree.cpp minigit/status.cpp minigit/log.cpp minigit/untracked.cpp minigit/diff.cpp)
+  target_link_libraries(codex-git-metadata PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
+  target_compile_definitions(codex-git-metadata PUBLIC CODEX_MINIGIT_READ=1)
   target_link_libraries(codex-runtime INTERFACE OpenSSL::Crypto)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

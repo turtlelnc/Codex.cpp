@@ -34,6 +34,7 @@ jobs:
         env:
           CODEX_TEST_NO_GIT: 1
       - run: node tests/agent_git_test.cjs build-libgit2/codex-cpp
+      - run: CODEX_CPP_GIT_BACKEND=minigit node tests/agent_git_test.cjs build-libgit2/codex-cpp
       - run: node tests/agent_step_limit_test.cjs build-libgit2/codex-cpp
       - run: node tests/subagent_test.cjs build-libgit2/codex-cpp
       - run: node tests/team_service_test.cjs build-libgit2/codex-cpp

@@ -10,7 +10,7 @@
 
 [源码结构与回归测试](docs/ARCHITECTURE.md) 介绍了各模块的职责、命令分发顺序及独立测试方式。
 
-设置 `CODEX_CPP_GIT_BACKEND=minigit` 可试用 MiniGit 读取 Agent 的本地分支列表。
+设置 `CODEX_CPP_GIT_BACKEND=minigit` 可试用 MiniGit 读取 Agent 的本地分支列表。Linux 和 macOS 还支持 Agent 读取状态、差异和历史。
 [独立 MiniGit](minigit/README.md) 另提供目录树、文件内容与索引读取，可用
 `make -C minigit` 单独编译，无需 CMake、libgit2 或系统 Git。主程序仍依赖 libgit2。
 
@@ -19,11 +19,11 @@
 ### 本地 Make 构建
 
 使用 GNU Make、支持 C++17 的 C/C++ 编译器、Python 3.10+ 和
-`pkg-config` 直接构建。先安装 libgit2 和 libcurl（7.85+）开发包。Linux 与 macOS 还需要 OpenSSL。
+`pkg-config` 直接构建。先安装 libgit2 和 libcurl（7.85+）开发包。Linux 与 macOS 还需要 OpenSSL 和 zlib。
 Debian/Ubuntu 上所需的基本开发包是：
 
 ```sh
-sudo apt-get install build-essential python3 pkg-config libgit2-dev libcurl4-openssl-dev libssl-dev
+sudo apt-get install build-essential python3 pkg-config libgit2-dev libcurl4-openssl-dev libssl-dev zlib1g-dev
 ./build.sh --release --offline --jobs 2
 ./build-native/release/codex-cpp --help
 ```
@@ -46,8 +46,8 @@ libgit2 1.8.4 及 curl 8.23.0 源码。
 macOS 使用 Homebrew 的 GNU Make 和开发库：
 
 ```sh
-brew install make pkgconf libgit2 curl openssl@3 sqlite
-export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig"
+brew install make pkgconf libgit2 curl openssl@3 sqlite zlib
+export PKG_CONFIG_PATH="$(brew --prefix zlib)/lib/pkgconfig:$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig"
 MAKE=gmake ./build.sh --release --offline --jobs 2
 ./build-native/macos/release/codex-cpp --help
 ```
@@ -72,7 +72,7 @@ iSH 的 32 位 Alpine 环境可用下列维护工具和系统库构建。CI 使�
 容器检查构建和命令行启动，实际 iSH 设备上的运行还需验证。
 
 ```sh
-apk add g++ make pkgconf python3 libgit2-dev curl-dev openssl-dev linux-headers
+apk add g++ make pkgconf python3 libgit2-dev curl-dev openssl-dev zlib-dev linux-headers
 ./build.sh --debug --minimal --offline --jobs 1 --test
 ```
 
@@ -80,7 +80,7 @@ apk add g++ make pkgconf python3 libgit2-dev curl-dev openssl-dev linux-headers
 
 需要 CMake、C/C++ 编译器（主程序 C++17），不需要 Python。构建时需保留 `src/` 和 `codex_runtime.inc`；
 CMake 将网页资源直接编入程序；`web/` 目录仅在开发和覆盖页面时使用。
-Linux/macOS 构建另需 OpenSSL 开发包及静态库；Windows 使用系统 Schannel。
+Linux/macOS 构建另需 OpenSSL 和 zlib 开发包及静态库；Windows 使用系统 Schannel。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

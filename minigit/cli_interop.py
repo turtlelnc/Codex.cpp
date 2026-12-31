@@ -67,3 +67,25 @@ with tempfile.TemporaryDirectory(prefix="minigit-cli-") as tmp:
             if result.returncode != 1 or result.stdout:
                 raise RuntimeError(f"Expected file lookup to fail for {invalid}")
         print("PASS", fmt, "loose and packed HEAD trees, staged index, linked worktree")
+
+        check(root, "log", expected=git(root, "log", "-z", "--format=%H%x09%s"))
+        check(root, "log", "HEAD~2", expected=git(root, "log", "-z", "--format=%H%x09%s", "HEAD~2"))
+        (root / ".gitignore").write_text("*.tmp\n/ignored/\ndir/**/hidden\n")
+        (root / "dir/.gitignore").write_text("!keep.tmp\n")
+        (root / "ignored").mkdir()
+        for name in ("ignored/a", "dir/deep/hidden", "dir/keep.tmp", "a.tmp", "dir/drop.tmp"):
+            (root / name).write_text("sample")
+        (root / "dir.txt").unlink()
+        (root / "dir/deep/data").write_bytes(b"unstaged\n")
+        records = git(root, "status", "--porcelain=v1", "--no-renames", "-uall", "-z")
+        flags = {b"??": 128, b" D": 512, b"MM": 258}
+        expected = sorted((item[3:], flags[item[:2]]) for item in records.split(b"\0") if item)
+        check(root, "status", expected=b"".join(str(flag).encode()+b"\t"+name+b"\0" for name, flag in expected))
+        if os.name == "posix":
+            assert subprocess.run([binary, "diff", root], capture_output=True).returncode == 1
+            git(linked, "rm", "-q", "link")
+            git(linked, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "remove link")
+        (linked / "dir/deep/data").write_bytes(b"unstaged\n")
+        (linked / "dir.txt").unlink()
+        check(linked, "diff", expected=git(linked, "diff", "--no-renames", "HEAD"))
