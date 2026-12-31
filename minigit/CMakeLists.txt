@@ -8,7 +8,7 @@ endif()
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(ZLIB REQUIRED)
 
-add_library(codex-minigit STATIC repository.cpp digest.cpp index.cpp object.cpp pack.cpp)
+add_library(codex-minigit STATIC repository.cpp digest.cpp index.cpp object.cpp pack.cpp tree.cpp)
 target_link_libraries(codex-minigit PRIVATE OpenSSL::Crypto ZLIB::ZLIB)
 target_compile_features(codex-minigit PUBLIC cxx_std_17)
 target_include_directories(codex-minigit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -29,4 +29,15 @@ if(Git_FOUND)
   add_test(NAME minigit-git-index-interop COMMAND "${CMAKE_COMMAND}"
     "-DGIT=${GIT_EXECUTABLE}" "-DPROBE=$<TARGET_FILE:minigit-index-test>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/git_index_interop_test.cmake")
+endif()
+
+add_executable(minigit main.cpp)
+target_link_libraries(minigit PRIVATE codex-minigit)
+add_executable(minigit-tree-test tree_test.cpp)
+target_link_libraries(minigit-tree-test PRIVATE codex-minigit ZLIB::ZLIB)
+add_test(NAME minigit-tree COMMAND minigit-tree-test)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Git_FOUND AND Python3_Interpreter_FOUND)
+  add_test(NAME minigit-cli-interop COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cli_interop.py" "$<TARGET_FILE:minigit>")
 endif()

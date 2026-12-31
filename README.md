@@ -5,10 +5,14 @@
 浏览器就是客户端：本地模式操作本机工作区，服务器模式操作服务器上的工作区。
 保留文件树、编辑器、工具审批、会话记录、两级模型菜单与自定义模型提供商。
 
-程序始终使用 [内置 Git（libgit2）](docs/LIBGIT2_TRIAL.md)：网页 Diff、多人协作、
+程序默认使用 [内置 Git（libgit2）](docs/LIBGIT2_TRIAL.md)：网页 Diff、多人协作、
 `apply_patch` 和 `git_read` / `git_write` 模型工具均无需系统 Git，沿用只读限制、写审批和系统沙箱。
 
 [源码结构与回归测试](docs/ARCHITECTURE.md) 介绍了各模块的职责、命令分发顺序及独立测试方式。
+
+设置 `CODEX_CPP_GIT_BACKEND=minigit` 可试用 MiniGit 读取 Agent 的本地分支列表。
+[独立 MiniGit](minigit/README.md) 另提供目录树、文件内容与索引读取，可用
+`make -C minigit` 单独编译，无需 CMake、libgit2 或系统 Git。主程序仍依赖 libgit2。
 
 ## 编译
 
@@ -68,7 +72,7 @@ iSH 的 32 位 Alpine 环境可用下列维护工具和系统库构建。CI 使�
 容器检查构建和命令行启动，实际 iSH 设备上的运行还需验证。
 
 ```sh
-apk add g++ make pkgconf python3 libgit2-dev curl-dev openssl-dev
+apk add g++ make pkgconf python3 libgit2-dev curl-dev openssl-dev linux-headers
 ./build.sh --debug --minimal --offline --jobs 1 --test
 ```
 

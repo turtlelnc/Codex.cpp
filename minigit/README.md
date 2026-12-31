@@ -1,6 +1,22 @@
-# MiniGit repository metadata
+# MiniGit read-only repository tools
 
 MiniGit is a read-only C++17 library for discovering worktrees and bare repositories. It follows `.git` files and linked worktree `commondir` files, resolves symbolic `HEAD` and detached `HEAD`, and reads loose and packed refs. The API reports object IDs recorded in the refs and supports their SHA-1 and SHA-256 forms. An unborn `HEAD` has a symbolic name and no object ID.
+
+## Standalone build
+
+From the project root, use GNU Make, a C++17 compiler, pkg-config, OpenSSL Crypto and zlib development files. Building the library and CLI requires no Git, libgit2, CMake or network access.
+
+```sh
+make -C minigit -j2 test
+build-native/minigit/minigit ls-files .
+build-native/minigit/minigit ls-tree . src/agent
+build-native/minigit/minigit show . README.md
+make -C minigit interop  # optional comparison with Git, requires Python 3 and Git 2.29+
+```
+
+The CLI takes a repository root or Git directory. Listings are binary, matching `git ls-files --stage -z` and `git ls-tree -z HEAD:<directory>`. Directory names are relative to the chosen tree. `show` writes raw committed file bytes, ignoring staged and working-copy changes. Paths are repository-relative with slash separators. Traversal never follows symbolic links or enters submodules. Use `libminigit.a` with the public headers for direct C++ access.
+
+## Alternative CMake build
 
 ```sh
 cmake -S minigit -B build/minigit
@@ -10,7 +26,7 @@ ctest --test-dir build/minigit --output-on-failure
 
 The standalone library uses OpenSSL Crypto and zlib. The fixture tests run without Git. With Git 2.29 or newer, CTest compares repository metadata and index entries against Git-created repositories in both object formats.
 
-The library supports Git's files ref backend, full worktree indexes (versions 2–4), loose objects and packs with version 2 indexes. Packed object reconstruction supports bounded offset deltas and reference deltas within the same pack. Reftable, split and sparse indexes, object or index writes, and worktree operations are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
+The library supports Git's files ref backend, full worktree indexes (versions 2–4), loose objects and packs with v1 (SHA-1) or v2 indexes. Packed object reconstruction supports bounded offset deltas and reference deltas within the same pack. Reftable, split and sparse indexes, object or index writes, and worktree operations are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
 
 Only open metadata you are authorized to read. A `.git` file or `commondir` can point outside the worktree. The reader rejects symlinks in loose ref paths and does not provide a filesystem sandbox. Metadata reads do not acquire Git locks or establish a snapshot. Concurrent changes can become visible between reads.
 
