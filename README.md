@@ -11,7 +11,7 @@
 [源码结构与回归测试](docs/ARCHITECTURE.md) 介绍了各模块的职责、命令分发顺序及独立测试方式。
 
 设置 `CODEX_CPP_GIT_BACKEND=minigit` 可试用 MiniGit 读取 Agent 的本地分支列表。Linux 和 macOS 还支持 Agent 读取状态、差异和历史。
-[独立 MiniGit](minigit/README.md) 另提供目录树、文件内容与索引读取，可用
+[独立 MiniGit](minigit/README.md) 另提供目录树、文件内容与索引读取。Linux 和 macOS 的独立 CLI 可试用 `init`、`add` 和 `commit`。用
 `make -C minigit` 单独编译，无需 CMake、libgit2 或系统 Git。主程序仍依赖 libgit2。
 
 ## 编译

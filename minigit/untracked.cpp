@@ -108,6 +108,14 @@ bool matches(const Rule &rule, const std::string &path) {
   return false;
 }
 
+bool excluded(const std::vector<Rule> &rules, const std::string &path,
+              bool directory) {
+  for (auto it = rules.rbegin(); it != rules.rend(); ++it)
+    if ((!it->directory || directory) && matches(*it, path))
+      return !it->negative;
+  return false;
+}
+
 struct Scan {
   const std::function<bool(std::string_view)> &include;
   std::set<std::string> tracked;
@@ -128,13 +136,7 @@ struct Scan {
       if (name == ".git" || (include && !include(path)))
         continue;
       const bool directory = fs::is_directory(entry.symlink_status());
-      bool ignored = false;
-      for (auto it = rules.rbegin(); it != rules.rend(); ++it)
-        if ((!it->directory || directory) && matches(*it, path)) {
-          ignored = !it->negative;
-          break;
-        }
-      if (ignored)
+      if (excluded(rules, path, directory))
         continue;
       if (directory && !fs::exists(fs::symlink_status(entry.path() / ".git")))
         walk(entry.path(), path + "/", depth + 1);
@@ -145,6 +147,31 @@ struct Scan {
   }
 };
 } // namespace
+
+bool ignored_file(const Repository &repo, const std::string &path) {
+  if (!repo.work_tree())
+    throw Error("Missing worktree");
+  std::vector<Rule> rules;
+  const auto info = repo.common_dir() / "info";
+  if (fs::is_directory(fs::symlink_status(info)))
+    load_rules(rules, info / "exclude", 0);
+  auto dir = *repo.work_tree();
+  for (size_t base = 0;;) {
+    load_rules(rules, dir / ".gitignore", base);
+    const auto end = path.find('/', base);
+    if (end == path.npos)
+      return excluded(rules, path, false);
+    auto part = path.substr(base, end - base);
+    if (part.empty() || part == "." || part == "..")
+      throw Error("Invalid ignore path");
+    dir /= part;
+    if (fs::is_symlink(fs::symlink_status(dir)))
+      throw Error("Linked ignore path");
+    if (excluded(rules, path.substr(0, end), true))
+      return true;
+    base = end + 1;
+  }
+}
 
 std::vector<StatusEntry>
 worktree_status(const Repository &repo,

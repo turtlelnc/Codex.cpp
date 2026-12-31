@@ -89,3 +89,68 @@ with tempfile.TemporaryDirectory(prefix="minigit-cli-") as tmp:
         (linked / "dir/deep/data").write_bytes(b"unstaged\n")
         (linked / "dir.txt").unlink()
         check(linked, "diff", expected=git(linked, "diff", "--no-renames", "HEAD"))
+
+
+def native(root, op, *args, fails=False):
+    env = dict(os.environ, PATH="", GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="test@example.invalid")
+    result = subprocess.run([binary, op, root, *args], env=env, capture_output=True)
+    if result.returncode != int(fails):
+        raise RuntimeError(f"{op} {args}: {result.stderr!r}")
+    return result.stdout.strip()
+
+
+if os.name == "posix":
+    with tempfile.TemporaryDirectory(prefix="minigit-write-") as tmp:
+        for fmt in ("sha256", "sha1"):
+            root = Path(tmp) / fmt
+            root.mkdir()
+            native(root, "init", *([] if fmt == "sha256" else [fmt]))
+            native(root, "init", fails=True)
+            assert git(root, "rev-parse", "--show-object-format").strip().decode() == fmt
+            (root / "dir").mkdir()
+            (root / "dir/a").write_bytes(b"staged\x00data")
+            (root / "dir.txt").write_text("executable")
+            (root / "dir.txt").chmod(0o755)
+            (root / "link").symlink_to("dir/a")
+            (root / ".gitignore").write_text("*.secret\n")
+            (root / "key.secret").write_text("ignored")
+            native(root, "add", "key.secret", fails=True)
+            native(root, "add", "dir/a", "dir.txt", "link")
+            check(root, "ls-files", expected=git(root, "ls-files", "--stage", "-z"))
+            index = root / ".git/index"
+            staged = index.read_bytes()
+            (root / "dir/a").write_text("unstaged")
+            for bad in ("../outside", ".git/config", "missing", "link/child"):
+                native(root, "add", "dir/a", bad, fails=True)
+                assert index.read_bytes() == staged
+            first = native(root, "commit", "first")
+            assert first == git(root, "rev-parse", "HEAD").strip()
+            assert git(root, "show", "HEAD:dir/a") == b"staged\x00data"
+            native(root, "commit", "empty", fails=True)
+            git(root, "gc", "--quiet")
+            (root / "dir.txt").unlink()
+            native(root, "add", "dir.txt", "dir/a")
+            for lock, op, arg in (("index.lock", "add", "dir/a"), ("HEAD.lock", "commit", "blocked"),
+                                  ("refs/heads/main.lock", "commit", "blocked")):
+                path = root / ".git" / lock
+                path.write_bytes(b"held")
+                before = index.read_bytes()
+                native(root, op, arg, fails=True)
+                assert index.read_bytes() == before and path.read_bytes() == b"held"
+                assert git(root, "rev-parse", "HEAD").strip() == first
+                path.unlink()
+            second = native(root, "commit", "second")
+            assert git(root, "rev-parse", "HEAD^").strip() == first
+            assert git(root, "rev-parse", "HEAD").strip() == second
+            assert git(root, "status", "--porcelain") == b"?? .gitignore\n"
+            git(root, "checkout", "-qb", "topic/nested")
+            git(root, "update-index", "--index-version=4")
+            (root / "from-git").write_text("git staged file")
+            git(root, "add", "from-git")
+            native(root, "add", ".gitignore")
+            native(root, "commit", "nested branch")
+            assert git(root, "show", "HEAD:from-git") == b"git staged file"
+            assert git(root, "rev-parse", "main").strip() == second
+            assert git(root, "status", "--porcelain") == b""
+            git(root, "fsck", "--strict", "--no-dangling")
+            print("PASS", fmt, "native staging, commit, Git fsck and lock contention")

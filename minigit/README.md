@@ -1,6 +1,6 @@
-# MiniGit read-only repository tools
+# MiniGit repository tools
 
-MiniGit is a read-only C++17 library for discovering worktrees and bare repositories. It follows `.git` files and linked worktree `commondir` files, resolves symbolic `HEAD` and detached `HEAD`, and reads loose and packed refs. The API reports object IDs recorded in the refs and supports their SHA-1 and SHA-256 forms. An unborn `HEAD` has a symbolic name and no object ID.
+MiniGit is a C++17 library for discovering worktrees and bare repositories. It follows `.git` files and linked worktree `commondir` files, resolves symbolic `HEAD` and detached `HEAD`, and reads loose and packed refs. The API reports object IDs recorded in the refs and supports their SHA-1 and SHA-256 forms. An unborn `HEAD` has a symbolic name and no object ID.
 
 ## Standalone build
 
@@ -25,6 +25,26 @@ The CLI takes a repository root or Git directory. Listings are binary, matching 
 - `log` prints up to 100 NUL-terminated ID and summary pairs separated by a tab. Use full IDs, branch or tag names, and common parent selectors such as `HEAD^2`. Abbreviated IDs, reflogs and shallow history boundaries are unsupported.
 - `diff` compares HEAD with the final contents of tracked regular files. It rejects linked and unmerged entries, detects binary data by content and does not run custom drivers. The CLI refuses truncated patches. Agent responses report truncation at the 80,000-byte output limit or when internal processing limits are reached.
 
+## Experimental local writes on Linux and macOS
+
+Use a disposable directory to try the standalone CLI. The application continues to route Agent writes through libgit2.
+
+```sh
+repo=$(mktemp -d)
+mini=build-native/minigit/minigit
+"$mini" init "$repo"             # optional final argument sha1 or sha256
+printf 'hello\n' > "$repo/hello.txt"
+"$mini" add "$repo" hello.txt
+GIT_AUTHOR_NAME=Example GIT_AUTHOR_EMAIL=example@example.org "$mini" commit "$repo" "First commit"
+"$mini" log "$repo"
+```
+
+`init` requires an existing directory without a .git entry. It creates main and refuses reinitialization. `add` takes explicit repository-relative file names, including tracked deletions. It stores regular files, executable bits and symlink targets. It rewrites a full v2 index without optional extensions. Unmerged entries, special index flags, hardlinked files and submodules are unsupported. Local ignore rules apply to new files. No attributes, clean filters, line-ending conversion or global exclusions are applied.
+
+`commit` uses the staged blobs and the supplied author identity for both author and committer. It supports an unborn or attached local branch with at most one parent. It does not run hooks, sign commits or update reflogs. Only use these commands in ordinary local worktrees where those features are unnecessary.
+
+The writer locks the index and publishes it by rename. Commit creation locks the index, HEAD and branch before publishing a loose ref. Failure may leave unreachable objects, or a partially initialized directory during init. This does not provide crash recovery or a sandbox against concurrent filesystem changes.
+
 ## Alternative CMake build
 
 ```sh
@@ -35,13 +55,13 @@ ctest --test-dir build/minigit --output-on-failure
 
 The standalone library uses OpenSSL Crypto and zlib. The fixture tests run without Git. With Git 2.29 or newer, CTest compares repository metadata and index entries against Git-created repositories in both object formats.
 
-The library supports Git's files ref backend, full worktree indexes (versions 2–4), loose objects and packs with v1 (SHA-1) or v2 indexes. Packed object reconstruction supports bounded offset deltas and reference deltas within the same pack. Reftable, split and sparse indexes, object or index writes, and worktree writes are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
+The library supports Git's files ref backend, full worktree indexes (versions 2–4), loose objects and packs with v1 (SHA-1) or v2 indexes. Packed object reconstruction supports bounded offset deltas and reference deltas within the same pack. Reftable, split and sparse indexes, checkout, and merge are outside its scope. The configuration reader handles the local settings used to interpret repository metadata. It does not expand configuration includes or apply environment overrides.
 
 Only open metadata you are authorized to read. A `.git` file or `commondir` can point outside the worktree. The reader rejects symlinks in loose ref paths and does not provide a filesystem sandbox. Metadata reads do not acquire Git locks or establish a snapshot. Concurrent changes can become visible between reads.
 
 ## Remote compatibility
 
-When MiniGit adds initialization, use SHA-256 as the default for new standalone repositories. Open existing repositories in their configured format and use the format negotiated with the remote when cloning. Keep SHA-1 interoperability for repositories and servers that use it.
+MiniGit defaults to SHA-256 for new standalone repositories. Open existing repositories in their configured format and use the format negotiated with the remote when cloning. Keep SHA-1 interoperability for repositories and servers that use it.
 For example, the Codex.cpp GitHub remote advertised `object-format=sha1` during a Git protocol v2 reference lookup.
 
 Replacing the application Git backend requires interoperable clone, fetch, push, pull, and remote management. Verify smart HTTP(S) against GitHub, GitLab, and Gitea with the same object history, refs, and working files as standard Git. Keep a local reference server in CI for deterministic protocol, cancellation, and interrupted-transfer tests. Exercise public clones and authenticated access separately. Run write tests against temporary repositories.
