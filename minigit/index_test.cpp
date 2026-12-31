@@ -1,4 +1,5 @@
 #include "index.h"
+#include "object.h"
 
 #include <chrono>
 #include <fstream>
@@ -147,6 +148,14 @@ int main(int argc, char **argv) {
   try {
     if (argc == 4 && std::string_view(argv[1]) == "--inspect") {
       inspect(fs::u8path(argv[2]), fs::u8path(argv[3]));
+      return 0;
+    }
+    if (argc == 5 && std::string_view(argv[1]) == "--blob") {
+      const auto repository = Repository::discover(fs::u8path(argv[2]));
+      require(repository.has_value(), "object fixture repository was not discovered");
+      const auto object = minigit::read_object(*repository, argv[3]);
+      require(object && object->type == minigit::ObjectType::blob, "expected a Git blob");
+      write(fs::u8path(argv[4]), object->data);
       return 0;
     }
     require(argc == 1, "unrecognized index test arguments");

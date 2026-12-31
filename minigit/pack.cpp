@@ -28,25 +28,29 @@ std::uint32_t u32(std::string_view bytes, std::size_t offset) {
 class PackIndex {
 public:
   PackIndex(std::string_view bytes, std::size_t hash_size) : bytes_(bytes), hash_size_(hash_size) {
-    constexpr std::size_t fixed = 8 + 256 * 4;
+    version_two_ = bytes.size() >= 8 && u32(bytes, 0) == 0xff744f63;
+    if ((version_two_ && u32(bytes, 4) != 2) || (!version_two_ && hash_size != 20))
+      throw Error("Unsupported Git pack index version");
+    fanout_start_ = version_two_ ? 8 : 0;
+    const auto fixed = fanout_start_ + 256 * 4;
     const auto overhead = fixed + 2 * hash_size;
-    if (bytes.size() < overhead || u32(bytes, 0) != 0xff744f63 || u32(bytes, 4) != 2)
-      throw Error("Unsupported or invalid Git pack index header");
-    const auto entries = u32(bytes, fixed - 4);
-    if (entries > (bytes.size() - overhead) / (hash_size + 8)) throw Error("Truncated Git pack index tables");
-    count_ = entries;
+    if (bytes.size() < overhead) throw Error("Truncated Git pack index header");
+    count_ = u32(bytes, fixed - 4);
+    const auto entry_size = hash_size + (version_two_ ? 8 : 4);
+    if (count_ > (bytes.size() - overhead) / entry_size) throw Error("Truncated Git pack index tables");
     crc_start_ = fixed + count_ * hash_size;
     offset_start_ = crc_start_ + count_ * 4;
     large_start_ = offset_start_ + count_ * 4;
-    const auto large_bytes = bytes.size() - 2 * hash_size - large_start_;
-    if (large_bytes % 8 != 0) throw Error("Invalid Git pack large-offset table length");
-    large_count_ = large_bytes / 8;
+    const auto extra = bytes.size() - overhead - count_ * entry_size;
+    if (version_two_ ? extra % 8 != 0 : extra != 0)
+      throw Error("Invalid Git pack index table length");
+    large_count_ = extra / 8;
     if (digest(bytes.substr(0, bytes.size() - hash_size), hash_size) != bytes.substr(bytes.size() - hash_size))
       throw Error("Git pack index checksum mismatch");
 
     std::size_t position = 0;
     for (unsigned bucket = 0; bucket < 256; ++bucket) {
-      const auto next = u32(bytes, 8 + bucket * 4);
+      const auto next = u32(bytes, fanout_start_ + bucket * 4);
       if (next < position || next > count_) throw Error("Invalid Git pack index fanout count");
       for (; position < next; ++position) {
         const auto name = id(position);
@@ -57,14 +61,21 @@ public:
   }
 
   std::size_t size() const { return count_; }
-  std::string_view id(std::size_t index) const { return bytes_.substr(8 + 256 * 4 + index * hash_size_, hash_size_); }
-  std::uint32_t crc(std::size_t index) const { return u32(bytes_, crc_start_ + index * 4); }
+  std::string_view id(std::size_t index) const {
+    const auto start = fanout_start_ + 256 * 4;
+    const auto position = version_two_ ? start + index * hash_size_ : start + index * (hash_size_ + 4) + 4;
+    return bytes_.substr(position, hash_size_);
+  }
+  std::optional<std::uint32_t> crc(std::size_t index) const {
+    if (!version_two_) return std::nullopt;
+    return u32(bytes_, crc_start_ + index * 4);
+  }
   std::string_view pack_digest() const { return bytes_.substr(bytes_.size() - 2 * hash_size_, hash_size_); }
 
   std::optional<std::size_t> find(std::string_view name) const {
     const auto bucket = static_cast<unsigned char>(name.front());
-    std::size_t first = bucket == 0 ? 0 : u32(bytes_, 8 + (bucket - 1) * 4);
-    std::size_t last = u32(bytes_, 8 + bucket * 4);
+    std::size_t first = bucket == 0 ? 0 : u32(bytes_, fanout_start_ + (bucket - 1) * 4);
+    std::size_t last = u32(bytes_, fanout_start_ + bucket * 4);
     while (first < last) {
       const auto middle = first + (last - first) / 2;
       if (id(middle) < name) first = middle + 1;
@@ -74,6 +85,7 @@ public:
   }
 
   std::uint64_t offset(std::size_t index) const {
+    if (!version_two_) return u32(bytes_, 256 * 4 + index * (hash_size_ + 4));
     const auto offset = u32(bytes_, offset_start_ + index * 4);
     if ((offset & 0x80000000) == 0) return offset;
     const auto slot = offset & 0x7fffffff;
@@ -85,6 +97,8 @@ public:
 private:
   std::string_view bytes_;
   std::size_t hash_size_;
+  bool version_two_;
+  std::size_t fanout_start_;
   std::size_t count_;
   std::size_t crc_start_;
   std::size_t offset_start_;
@@ -224,8 +238,9 @@ private:
     const auto next = position + 1;
     const auto end = next == offsets_.end() ? payload_end_ : next->start;
     const auto encoded = bytes_.substr(start, end - start);
-    if (crc32(0, reinterpret_cast<const Bytef *>(encoded.data()), static_cast<uInt>(encoded.size())) !=
-        index_.crc(position->index)) throw Error("Git pack entry CRC mismatch");
+    if (const auto crc = index_.crc(position->index);
+        crc && crc32(0, reinterpret_cast<const Bytef *>(encoded.data()), static_cast<uInt>(encoded.size())) != *crc)
+      throw Error("Git pack entry CRC mismatch");
     Cursor cursor(encoded);
     const auto first = cursor.byte();
     const auto type = (first >> 4) & 7;
