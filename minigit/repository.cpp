@@ -268,6 +268,15 @@ std::optional<Repository> Repository::probe(const fs::path &directory) {
   return repository;
 }
 
+Repository Repository::hosted(const fs::path &directory, const fs::path &workspace) {
+  auto repo = open(directory);
+  if (repo.git_dir() != existing_directory(directory) || repo.common_dir() != repo.git_dir())
+    throw Error("Hosted repository must have private metadata");
+  repo.work_tree_ = existing_directory(workspace);
+  repo.hosted_ = true;
+  return repo;
+}
+
 Repository Repository::open(const fs::path &directory) {
   auto repository = probe(existing_directory(directory));
   if (!repository) invalid(directory, "Git repository not found");

@@ -9,7 +9,7 @@
 | `codex-core` | `src/core/` | 文件操作、路径判断、文本和 JSON。仅依赖 C++ 标准库 |
 | `codex-protocol` | `src/agent/protocol.cpp` | 解析 Responses 和 Chat Completions，处理 SSE 分片。依赖核心库 |
 | `codex-http` | `src/runtime/http.cpp` | HTTP 请求、响应大小限制、取消和来源地址规范化。依赖核心库、线程和 libcurl |
-| `codex-runtime` | `codex_runtime.inc` 与下表所列模块 | CMake 接口目标，汇总上述库、libgit2、MiniWeb 和嵌入资源等依赖 |
+| `codex-runtime` | `codex_runtime.inc` 与下表所列模块 | CMake 接口目标，汇总上述库、MiniGit、MiniWeb 和嵌入资源等依赖 |
 
 前三个目标是独立静态库。其余原生应用模块仍以 `.inc` 组合到同一个翻译单元。修改这些模块会重编主程序。新增纯解析或转换功能时，优先在对应静态库内实现，通过头文件提供接口。
 
@@ -31,7 +31,7 @@
 | 其他目录 | 内容 |
 | --- | --- |
 | `src/web/` | 原生 Web 服务、HTTP 报文、工作区、子进程、会话快照和多人服务 |
-| `src/git/` | libgit2 操作、Agent Git 工具与服务端适配 |
+| `src/git/` | MiniGit 操作、Agent Git 工具与服务端适配 |
 | `src/team/` | 协议协商、团队客户端、远程及本地终端界面 |
 | `src/plugins/` | 插件加载、服务注册、原生模块与创建工具 |
 | `web/`、`miniweb/`、`plugin/` | 浏览器客户端资源、嵌入式预览引擎和公共插件接口 |

@@ -1,6 +1,6 @@
 // Model tools: a bounded JSON protocol to a separate OS-sandboxed worker.
 namespace agent_git {
-using namespace embedded_git;
+using namespace native_web;
 std::string bounded_text(const std::string &value, size_t limit) {
   if (!valid_utf8(value))
     return "[Non-UTF-8 text omitted]";
@@ -52,47 +52,6 @@ void safe_path(const fs::path &root, const std::string &name) {
       require(fs::hard_link_count(current) == 1, "Hardlinked Git path denied");
   }
 }
-std::string current_head(git_repository *repo) {
-  auto commit = head(repo);
-  return commit ? oid_text(git_commit_id(commit.get())) : "";
-}
-void inspect_index(git_repository *repo, const fs::path &root) {
-  git_index *raw = nullptr;
-  check(git_repository_index(&raw, repo));
-  Handle<git_index, git_index_free> index(raw, git_index_free);
-  for (size_t i = 0; i < git_index_entrycount(raw); ++i) {
-    const auto *entry = git_index_get_byindex(raw, i);
-    require(entry->mode != GIT_FILEMODE_LINK && entry->mode != GIT_FILEMODE_COMMIT,
-            "Linked index entries denied");
-    safe_path(root, entry->path);
-  }
-}
-void inspect_tree(git_tree *tree, const fs::path &root) {
-  int code = git_tree_walk(
-      tree, GIT_TREEWALK_PRE,
-      [](const char *prefix, const git_tree_entry *entry, void *payload) -> int {
-        try {
-          auto &base = *static_cast<const fs::path *>(payload);
-          auto mode = git_tree_entry_filemode(entry);
-          require(mode != GIT_FILEMODE_LINK && mode != GIT_FILEMODE_COMMIT, "Linked tree entries denied");
-          safe_path(base, std::string(prefix) + git_tree_entry_name(entry));
-          return 0;
-        } catch (...) {
-          return GIT_EUSER;
-        }
-      },
-      const_cast<fs::path *>(&root));
-  require(code == 0, "Checkout/merge tree contains a protected or linked path");
-}
-void require_clean(git_repository *repo) {
-  auto list = status(repo);
-  for (size_t i = 0; i < git_status_list_entrycount(list.get()); ++i) {
-    const auto *entry = git_status_byindex(list.get(), i);
-    const auto *delta = entry->index_to_workdir ? entry->index_to_workdir : entry->head_to_index;
-    require(delta && delta->new_file.path && protected_path(fs::u8path(delta->new_file.path)),
-            "Commit or preserve current changes before checkout/merge");
-  }
-}
 std::string patch_parse_location(const std::string &patch, const std::string &error) {
   size_t error_line = 0;
   const auto marker = error.rfind(" at line ");
@@ -111,91 +70,14 @@ std::string patch_parse_location(const std::string &patch, const std::string &er
       file_header = line;
       header_line = line_number;
     }
-    if (error_line && line_number >= error_line) break;
+    if (error_line && line_number >= error_line && !file_header.empty()) break;
   }
   if (file_header.empty()) return "";
   return " Patch file header at line " + std::to_string(header_line) + ": " +
       json_dump(str(bounded_text(file_header, 240))) + ".";
 }
 
-void apply(const fs::path &root, const J &args) {
-  keys(args, {"patch"});
-  auto patch = string_arg(args, "patch");
-  require(!patch.empty() && patch.size() <= 700000, "Empty or oversized patch");
-  if (auto risk = external_hardlink_risk(root))
-    throw std::runtime_error("DENIED: " + *risk);
-  git_diff *raw_diff = nullptr;
-  try {
-    check(git_diff_from_buffer(&raw_diff, patch.data(), patch.size()));
-  } catch (const std::runtime_error &error) {
-    throw std::runtime_error(std::string("Patch format error: ") + error.what() +
-        patch_parse_location(patch, error.what()) +
-        " Use a raw Git unified diff: diff --git a/path b/path, --- a/path, +++ b/path,"
-        " and a numbered @@ -old,count +new,count @@ header. Context lines start with one space."
-        " Omit Markdown fences and *** Begin Patch wrappers. Keep old/new hunk counts exact.");
-  }
-  Handle<git_diff, git_diff_free> diff(raw_diff, git_diff_free);
-  require(git_diff_num_deltas(raw_diff) > 0, "Patch contains no file changes");
-  for (size_t i = 0; i < git_diff_num_deltas(raw_diff); ++i) {
-    const auto *delta = git_diff_get_delta(raw_diff, i);
-    for (const auto *file : {&delta->old_file, &delta->new_file}) {
-      require(file->mode != GIT_FILEMODE_LINK && file->mode != GIT_FILEMODE_COMMIT,
-              "Symlink/submodule patches denied");
-      if (file->path && std::string(file->path) != "/dev/null")
-        safe_path(root, file->path);
-    }
-  }
-  // A private bare repository makes git_apply work in plain directories too.
-  // It never creates or changes the workspace's .git or its staging index.
-  auto scratch = fs::temp_directory_path() / entropy();
-  struct Cleanup {
-    fs::path path;
-    ~Cleanup() {
-      std::error_code error;
-      fs::remove_all(path, error);
-    }
-  } cleanup{scratch};
-  git_repository *raw = nullptr;
-  check(git_repository_init(&raw, scratch.u8string().c_str(), 1));
-  Handle<git_repository, git_repository_free> repo(raw, git_repository_free);
-  check(git_repository_set_workdir(raw, root.u8string().c_str(), 0));
-  git_apply_options options{};
-  check(git_apply_options_init(&options, GIT_APPLY_OPTIONS_VERSION));
-  struct PatchPosition {
-    const char *path = nullptr;
-    int old_start = -1;
-  } position;
-  options.payload = &position;
-  options.delta_cb = [](const git_diff_delta *delta, void *payload) {
-    auto &position = *static_cast<PatchPosition *>(payload);
-    position.path = delta->status == GIT_DELTA_ADDED ? delta->new_file.path : delta->old_file.path;
-    position.old_start = -1;
-    return 0;
-  };
-  options.hunk_cb = [](const git_diff_hunk *hunk, void *payload) {
-    static_cast<PatchPosition *>(payload)->old_start = hunk->old_start;
-    return 0;
-  };
-  auto run_patch = [&](unsigned flags) {
-    options.flags = flags;
-    position = {};
-    try {
-      check(git_apply(raw, raw_diff, GIT_APPLY_LOCATION_WORKDIR, &options));
-    } catch (const std::runtime_error &error) {
-      std::string message = flags == GIT_APPLY_CHECK ? "Patch preflight failed" : "Patch apply failed";
-      if (position.path) message += " for " + json_dump(str(bounded_text(position.path, 240)));
-      if (position.old_start >= 0) message += " (hunk starts at original line " + std::to_string(position.old_start) + ")";
-      message += ": " + std::string(error.what());
-      if (flags == GIT_APPLY_CHECK)
-        message += ". Re-read the current file around the reported hunk and regenerate the smallest patch.";
-      throw std::runtime_error(message);
-    }
-  };
-  run_patch(GIT_APPLY_CHECK);
-  run_patch(0);
-  std::cout << json_dump(obj({{"applied", boolean(true)}, {"files", number(git_diff_num_deltas(raw_diff))}}))
-            << '\n';
-}
+#include "agent_patch.inc"
 int log_limit(const J &args) {
   const auto *limit = args.get("limit");
   require(limit && limit->kind == J::Other, "Expected integer limit");
@@ -207,7 +89,7 @@ int log_limit(const J &args) {
   require(count >= 1 && count <= 100, "limit must be 1..100");
   return count;
 }
-int operate(const fs::path &root, const std::string &tool, const J &args, bool native_read = false) {
+int operate(const fs::path &root, const std::string &tool, const J &args) {
   if (tool == "apply_patch") {
     apply(root, args);
     return 0;
@@ -233,22 +115,33 @@ int operate(const fs::path &root, const std::string &tool, const J &args, bool n
   } else
     require(std::set<std::string>{"status", "diff", "log", "branches"}.count(op),
             "Unsupported Git read operation");
-#ifndef CODEX_MINIGIT_READ
-  native_read = native_read && op == "branches";
+  if (op == "init") {
+#if defined(_WIN32)
+    throw std::runtime_error("Git writes are unavailable on Windows");
+#else
+    require(string_arg(args, "target").empty(), "init requires empty target");
+    minigit::initialize(root, "sha1");
+    fs::create_directory(root / ".git" / "info");
+    std::string error;
+    require(write_all(root / ".git" / "info" / "exclude", ".codex_cpp/\n.codex-cpp/\n", error),
+            "Cannot exclude Agent metadata");
 #endif
-  if (native_read && !write) {
-    const auto metadata = root / ".git";
-    require(fs::is_directory(fs::symlink_status(metadata)) &&
-                !fs::exists(fs::symlink_status(metadata / "commondir")),
-            "MiniGit reads require a workspace-local .git directory");
-    const auto repo = minigit::Repository::open(root);
-    require(repo.work_tree() == root && repo.git_dir() == metadata && repo.common_dir() == metadata,
-            "Git tools require the current workspace repository");
-#ifdef CODEX_MINIGIT_READ
-    const auto include = [](std::string_view path) { return !protected_path(fs::u8path(path)); };
+  }
+  const auto metadata = root / ".git";
+  require(fs::is_directory(fs::symlink_status(metadata)) &&
+              !fs::exists(fs::symlink_status(metadata / "commondir")),
+          "MiniGit requires a workspace-local .git directory");
+  const auto repo = minigit::Repository::open(root);
+  require(repo.work_tree() == root && repo.git_dir() == metadata && repo.common_dir() == metadata,
+          "Git tools require the current workspace repository");
+  const auto include = [&](std::string_view path) {
+    return !protected_path(fs::u8path(path)) && !sensitive_path(root / fs::u8path(path));
+  };
+  const auto head_before = repo.head().object_id.value_or("");
+  if (!write) {
     if (op == "diff") {
       const auto patch = minigit::worktree_diff(repo, [&](std::string_view path) {
-        if (!include(path) || sensitive_path(root / fs::u8path(path)))
+        if (!include(path))
           return false;
         safe_path(root, std::string(path));
         return true;
@@ -287,178 +180,100 @@ int operate(const fs::path &root, const std::string &tool, const J &args, bool n
       std::cout << json_dump(obj({{"head", str(head)}, {"commits", arr(commits)}})) << '\n';
       return 0;
     }
-#endif
     for (const auto &[name, id] : repo.branch_tips())
       std::cout << name << ' ' << id << '\n';
     return 0;
   }
-  if (op == "init") {
-    require(string_arg(args, "target").empty(), "init requires empty target");
-    require(!fs::exists(root / ".git") && !fs::is_symlink(root / ".git"),
-            "Repository metadata already exists");
-    git_repository_init_options options{};
-    check(git_repository_init_options_init(&options, GIT_REPOSITORY_INIT_OPTIONS_VERSION));
-    options.flags = GIT_REPOSITORY_INIT_MKPATH | GIT_REPOSITORY_INIT_NO_REINIT;
-    options.initial_head = "main";
-    git_repository *created = nullptr;
-    check(git_repository_init_ext(&created, root.u8string().c_str(), &options));
-    Handle<git_repository, git_repository_free> guard(created, git_repository_free);
-    fs::create_directories(root / ".git/info");
-    std::ofstream exclude(root / ".git/info/exclude", std::ios::app);
-    exclude << "\n.codex_cpp/\n.codex-cpp/\n";
-    exclude.close();
-    require(bool(exclude), "Cannot exclude Agent metadata");
-  }
-  git_repository *raw = nullptr;
-  check(git_repository_open(&raw, root.u8string().c_str()));
-  Handle<git_repository, git_repository_free> repo(raw, git_repository_free);
-  require(!git_repository_is_bare(raw) && git_repository_workdir(raw) &&
-              fs::canonical(git_repository_workdir(raw)) == root,
-          "Git tools require the current workspace repository");
-  require(within_root(root, fs::u8path(git_repository_path(raw))), "External repository metadata denied");
-  auto head_before = current_head(raw);
-  if (write)
-    require(string_arg(args, "target") == head_before,
-            "HEAD changed; inspect and confirm exact target again");
-  if (op == "status") {
-    auto list = status(raw);
-    std::vector<J> entries;
-    for (size_t i = 0; i < git_status_list_entrycount(list.get()) && i < 1000; ++i) {
-      const auto *entry = git_status_byindex(list.get(), i);
-      const auto *delta = entry->index_to_workdir ? entry->index_to_workdir : entry->head_to_index;
-      if (delta && delta->new_file.path && !protected_path(fs::u8path(delta->new_file.path)))
-        entries.push_back(obj({{"path", str(delta->new_file.path)}, {"flags", number(entry->status)}}));
+#if defined(_WIN32)
+  throw std::runtime_error("Git writes are unavailable on Windows");
+#else
+  require(string_arg(args, "target") == head_before, "HEAD changed; inspect and confirm exact target again");
+  auto inspect_index = [&] {
+    for (const auto &entry : minigit::read_index(repo).entries) {
+      require(entry.mode == 0100644 || entry.mode == 0100755, "Linked index entries denied");
+      safe_path(root, entry.path);
     }
-    std::cout << json_dump(obj({{"head", str(head_before)},
-                                {"entries", arr(entries)},
-                                {"truncated", boolean(git_status_list_entrycount(list.get()) > 1000)}}))
-              << '\n';
-    return 0;
-  }
-  if (op == "diff") {
-    inspect_index(raw, root);
-    auto result = git_review(root);
-    auto &value = result.fields["diff"].value;
-    if (value.size() > 80000) {
-      value = bounded_text(value, 80000);
-      result.fields["truncated"] = boolean(true);
-    }
-    if (!valid_utf8(value)) {
-      value = "[Non-UTF-8 diff omitted]";
-      result.fields["truncated"] = boolean(true);
-    }
-    result.fields.erase("status");
-    result.fields.erase("untracked");
-    std::cout << json_dump(result) << '\n';
-    return 0;
-  }
-  if (op == "log") {
-    int count = log_limit(args);
-    std::vector<J> commits;
-    if (!head_before.empty()) {
-      auto from = resolve(raw, reference.empty() ? "HEAD" : reference);
-      git_revwalk *walk = nullptr;
-      check(git_revwalk_new(&walk, raw));
-      Handle<git_revwalk, git_revwalk_free> guard(walk, git_revwalk_free);
-      git_revwalk_sorting(walk, GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME);
-      check(git_revwalk_push(walk, git_object_id(from.get())));
-      git_oid oid{};
-      int code = 0;
-      while (count-- && (code = git_revwalk_next(&oid, walk)) == 0) {
-        git_commit *commit = nullptr;
-        check(git_commit_lookup(&commit, raw, &oid));
-        Handle<git_commit, git_commit_free> holder(commit, git_commit_free);
-        const char *summary = git_commit_summary(commit);
-        commits.push_back(
-            obj({{"id", str(oid_text(&oid))}, {"summary", str(summary ? bounded_text(summary, 1000) : "")}}));
-      }
-      require(code == 0 || code == GIT_ITEROVER, "Cannot walk history");
-    }
-    std::cout << json_dump(obj({{"head", str(head_before)}, {"commits", arr(commits)}})) << '\n';
-    return 0;
-  }
-  if (op == "branches")
-    return execute(root / ".git", root, {"for-each-ref"});
-  if (op == "stage" || op == "stage_all") {
-    git_index *index = nullptr;
-    check(git_repository_index(&index, raw));
-    Handle<git_index, git_index_free> guard(index, git_index_free);
-    if (op == "stage_all") {
-      auto callback = [](const char *name, const char *, void *payload) -> int {
-        try {
-          auto &base = *static_cast<const fs::path *>(payload);
-          if (protected_path(fs::u8path(name)))
-            return 1;
-          safe_path(base, name);
-          return 0;
-        } catch (...) {
-          return GIT_EUSER;
-        }
-      };
-      check(git_index_update_all(index, nullptr, callback, const_cast<fs::path *>(&root)));
-      check(
-          git_index_add_all(index, nullptr, GIT_INDEX_ADD_DEFAULT, callback, const_cast<fs::path *>(&root)));
-    } else {
-      require(!args.get("paths")->items.empty(),
-              "stage requires paths; use stage_all explicitly for all files");
-      for (const auto &path : args.get("paths")->items) {
-        auto name = path.str();
-        if (fs::exists(root / fs::u8path(name)))
-          check(git_index_add_bypath(index, name.c_str()));
+  };
+  auto require_clean = [&] {
+    require(minigit::worktree_status(repo, include, true).empty(),
+            "Commit or preserve current changes before checkout/merge");
+    inspect_index();
+  };
+  auto inspect_commit = [&](const std::string &id) {
+    const auto tree = minigit::commit_tree(repo, id);
+    require(bool(tree), "Invalid source commit");
+    std::size_t visited = 0;
+    auto walk = [&](auto &&self, const std::string &oid, const std::string &prefix, int depth) -> void {
+      require(depth <= 128, "Git tree exceeds depth limit");
+      const auto entries = minigit::read_tree(repo, oid);
+      require(bool(entries), "Missing Git tree");
+      for (const auto &entry : *entries) {
+        require(++visited <= 100000, "Git tree exceeds path limit");
+        const auto path = prefix + entry.name;
+        safe_path(root, path);
+        if (entry.mode == 0040000)
+          self(self, entry.object_id, path + "/", depth + 1);
         else
-          check(git_index_remove_bypath(index, name.c_str()));
+          require(entry.mode == 0100644 || entry.mode == 0100755, "Linked tree entries denied");
       }
-    }
-    check(git_index_write(index));
-  } else if (op == "commit") {
-    require(!trim(string_arg(args, "message")).empty(), "Commit message required");
-    inspect_index(raw, root);
-    int changed = execute(root / ".git", root, {"diff", "--cached", "--quiet"});
-    require(changed == 1 || head_before.empty(), "No staged changes to commit");
-    execute(root / ".git", root, {"commit", "-m", string_arg(args, "message")});
-  } else if (op == "branch" || op == "checkout") {
-    int valid = 0;
-    check(git_branch_name_is_valid(&valid, reference.c_str()));
-    require(valid && !reference.empty(), "Invalid local branch name");
-    require(!head_before.empty(), "Create an initial commit before branching");
-    git_reference *branch = nullptr;
-    if (op == "branch") {
-      auto commit = head(raw);
-      check(git_branch_create(&branch, raw, reference.c_str(), commit.get(), 0));
+    };
+    walk(walk, *tree, "", 0);
+  };
+  if (op == "stage" || op == "stage_all") {
+    std::vector<std::string> paths;
+    if (op == "stage_all") {
+      for (const auto &entry : minigit::worktree_status(repo, include, true))
+        if (entry.flags & (minigit::wt_new | minigit::wt_modified | minigit::wt_deleted | minigit::wt_typechange)) {
+          safe_path(root, entry.path);
+          paths.push_back(entry.path);
+        }
     } else {
-      require_clean(raw);
-      inspect_index(raw, root);
-      check(git_branch_lookup(&branch, raw, reference.c_str(), GIT_BRANCH_LOCAL));
-      Handle<git_reference, git_reference_free> holder(branch, git_reference_free);
-      auto target = resolve(raw, "refs/heads/" + reference);
-      git_object *target_tree = nullptr;
-      check(git_object_peel(&target_tree, target.get(), GIT_OBJECT_TREE));
-      Handle<git_object, git_object_free> tree_guard(target_tree, git_object_free);
-      inspect_tree(reinterpret_cast<git_tree *>(target_tree), root);
-      git_checkout_options options{};
-      check(git_checkout_options_init(&options, GIT_CHECKOUT_OPTIONS_VERSION));
-      options.checkout_strategy = GIT_CHECKOUT_SAFE;
-      check(git_checkout_tree(raw, target.get(), &options));
-      check(git_repository_set_head(raw, ("refs/heads/" + reference).c_str()));
-      branch = nullptr;
+      require(!args.get("paths")->items.empty(), "stage requires paths; use stage_all explicitly for all files");
+      for (const auto &path : args.get("paths")->items)
+        paths.push_back(path.str());
     }
-    if (branch)
-      git_reference_free(branch);
+    if (!paths.empty())
+      minigit::stage(repo, paths);
+  } else if (op == "commit") {
+    const auto message = string_arg(args, "message");
+    require(!trim(message).empty(), "Commit message required");
+    inspect_index();
+    minigit::commit(repo, message, "Codex.cpp", "codex@localhost");
+  } else if (op == "branch") {
+    require(!head_before.empty(), "Create an initial commit before branching");
+    minigit::create_branch(repo, reference);
+  } else if (op == "checkout") {
+    require_clean();
+    const auto target = repo.resolve_ref("refs/heads/" + reference);
+    require(bool(target), "Unknown local branch");
+    inspect_commit(*target);
+    minigit::checkout(repo, reference);
   } else if (op == "merge") {
-    require(reference.size() == 40 && std::all_of(reference.begin(), reference.end(),
-                                                  [](unsigned char c) { return std::isxdigit(c); }),
+    require(reference.size() == repo.object_id_hex_size() &&
+                std::all_of(reference.begin(), reference.end(),
+                            [](unsigned char c) { return std::isxdigit(c); }),
             "merge requires an exact source commit SHA");
-    require_clean(raw);
-    inspect_index(raw, root);
-    int code = execute(root / ".git", root, {"merge", "--no-ff", "--no-edit", reference},
-                       [&](git_tree *tree) { inspect_tree(tree, root); });
-    if (code)
-      return code;
+    require_clean();
+    inspect_commit(reference);
+    const auto conflicts = minigit::merge(repo, reference);
+    if (!conflicts.empty()) {
+      std::vector<J> paths;
+      for (const auto &path : conflicts) {
+        if (paths.size() == 100)
+          break;
+        paths.push_back(str(bounded_text(path, 240)));
+      }
+      std::cout << json_dump(obj({{"operation", str(op)}, {"head", str(head_before)},
+                                  {"completed", boolean(false)}, {"conflicts", arr(paths)},
+                                  {"truncated", boolean(conflicts.size() > paths.size())}})) << '\n';
+      return 1;
+    }
   }
-  std::cout << json_dump(obj(
-                   {{"operation", str(op)}, {"head", str(current_head(raw))}, {"completed", boolean(true)}}))
-            << '\n';
+  std::cout << json_dump(obj({{"operation", str(op)},
+                              {"head", str(repo.head().object_id.value_or(""))},
+                              {"completed", boolean(true)}})) << '\n';
   return 0;
+#endif
 }
 } // namespace agent_git
 int agent_git_main(int argc, char **argv) {
@@ -472,21 +287,10 @@ int agent_git_main(int argc, char **argv) {
     }
     auto request = parse_json(frame);
     require(request && request->kind == J::Object, "Invalid Agent Git request");
-    struct Runtime {
-      Runtime() {
-        embedded_git::check(git_libgit2_init());
-      }
-      ~Runtime() {
-        git_libgit2_shutdown();
-      }
-    } runtime;
     auto root = fs::canonical(fs::u8path(argv[2]));
-    return agent_git::operate(root, text(*request, "tool"), field(*request, "arguments"),
-                              flag(*request, "minigit") ||
-                                  (flag(*request, "minigit_branches") &&
-                                   text(field(*request, "arguments"), "operation") == "branches"));
+    return agent_git::operate(root, text(*request, "tool"), field(*request, "arguments"));
   } catch (const std::exception &error) {
-    std::cerr << "libgit2 tool: " << error.what() << '\n';
+    std::cerr << "MiniGit tool: " << error.what() << '\n';
     return 2;
   }
 }
@@ -500,10 +304,7 @@ ToolResult run_agent_tool(const std::string &tool, const std::string &arguments,
         return {126, "DENIED: " + *risk};
     auto parsed = parse_json(arguments);
     require(parsed && parsed->kind == J::Object, "Expected tool argument object");
-    const bool native_read = tool == "git_read" && getenv_or("CODEX_CPP_GIT_BACKEND") == "minigit";
-    auto frame =
-        json_dump(obj({{"tool", str(tool)}, {"arguments", *parsed}, {"minigit", boolean(native_read)}})) +
-        "\n";
+    auto frame = json_dump(obj({{"tool", str(tool)}, {"arguments", *parsed}})) + "\n";
     require(frame.size() < 900000, "Tool request exceeds 900 KB");
     ManagedProcess worker;
     std::string why;

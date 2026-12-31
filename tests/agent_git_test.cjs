@@ -1,7 +1,7 @@
 // Real Agent/tool routing and approvals, with a local fake provider and forbidden git executable.
 const fs=require('fs'),os=require('os'),path=require('path'),http=require('http'),assert=require('assert/strict');
 const {spawn,execFileSync,spawnSync}=require('child_process');
-const binary=path.resolve(process.argv[2]),temp=fs.mkdtempSync(path.join(os.tmpdir(),'agent-libgit2-'));
+const binary=path.resolve(process.argv[2]),temp=fs.mkdtempSync(path.join(os.tmpdir(),'agent-minigit-'));
 const root=path.join(temp,'project');fs.mkdirSync(root);let provider,active;
 const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
 const head=()=>fs.existsSync(path.join(root,'.git/refs/heads/main'))||fs.existsSync(path.join(root,'.git/HEAD'))?(()=>{try{return git('rev-parse','HEAD');}catch{return '';}})():'';
@@ -62,5 +62,5 @@ async function run(actions,{readonly=false,deny=false}={}) {
  for(const operation of ['checkout','merge']) {r=direct('git_write',{operation,reference:operation==='checkout'?'unsafe':malicious,target:before,message:'',paths:[]},unsafe);assert.notEqual(r.status,0);assert.equal(fixture('rev-parse','HEAD'),before);assert(!fs.existsSync(path.join(unsafe,'.codex_cpp/injected')));assert(!fs.existsSync(path.join(unsafe,'.git/MERGE_HEAD')));}
 
  const interactive=spawnSync(binary,['-i','--ui','plain','--root',root,'--provider','custom','--base-url','http://127.0.0.1:'+provider.address().port,'--model','fixture','--no-api-key'],{input:'/diff\n/exit\n',encoding:'utf8',timeout:15000,env:{...process.env,PATH:path.join(temp,'bin')+path.delimiter+process.env.PATH,CODEX_CPP_HOME:path.join(temp,'home')}});assert.equal(interactive.status,0,interactive.stderr);assert(interactive.stdout.includes('+applied'),interactive.stdout);assert(!interactive.stdout.includes('SYSTEM_GIT_FORBIDDEN'));
- console.log('PASS real Agent libgit2 tools without system Git: patch in plain directory, schemas, approvals/denials, readonly inspection, stage/commit/branches/checkout/merge/history, preflight atomic rejection, path/metadata/symlink/hardlink guards, unchanged staging index, stale HEAD refusal and terminal /diff');
+ console.log('PASS real Agent minigit tools without system Git: patch in plain directory, schemas, approvals/denials, readonly inspection, stage/commit/branches/checkout/merge/history, preflight atomic rejection, path/metadata/symlink/hardlink guards, unchanged staging index, stale HEAD refusal and terminal /diff');
  }finally{if(provider)await new Promise(r=>provider.close(r));fs.rmSync(temp,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});

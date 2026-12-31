@@ -1,37 +1,25 @@
-# libgit2 直接嵌入：本地网页与多人协作
+# 内置 MiniGit 与多人协作
 
-程序只有内置 Git 后端，直接静态链接 libgit2，不使用 Gitx 或 C++20。
-本地网页 Diff/状态、终端 `/diff`，以及多人服务的初始化、暂存、提交、本地对象传输、
-分支枚举、发布、同步和合并，均不调用系统 Git。
-后端宏、构建开关及系统 Git 回退代码已经移除，旧的 OFF 缓存也不会再影响构建。
-正常 CMake 构建会自动处理 libgit2；直接用 g++ 时仍需头文件和链接参数，但不再需要启用宏。
+网页、终端和 Agent 共用仓库中的 C++17 MiniGit。构建方法见 [README](../README.md)，独立命令和格式限制见 [MiniGit](../minigit/README.md)。Linux 和 macOS 支持写入。Windows 使用系统 BCrypt 计算对象摘要，当前仅提供读取。
 
 ## 构建
 
 ```sh
-cmake -S . -B build-libgit2 -DCMAKE_BUILD_TYPE=Release
-cmake --build build-libgit2 --parallel 4
-./build-libgit2/codex-cpp web --root /path/to/repository
+cmake -S . -B build-minigit -DCMAKE_BUILD_TYPE=Release
+cmake --build build-minigit --parallel 4
+./build-minigit/codex-cpp web --root /path/to/repository
 ```
 
 多人服务的账户登记、HTTPS 代理与启动参数沿用 README：
 
 ```sh
-./build-libgit2/codex-cpp serve --state-dir /path/to/private-state --origin https://codex.example.com
+./build-minigit/codex-cpp serve --state-dir /path/to/private-state --origin https://codex.example.com
 ```
-
-CMake 首次配置下载上游 libgit2 v1.8.4，并验证固定 SHA-256；以后复用构建目录。
-离线构建可使用 `-DFETCHCONTENT_SOURCE_DIR_CODEX_LIBGIT2=/path/to/libgit2` 指定预先取得的源码。
-无需安装系统 libgit2。主程序保持 C++17，libgit2 使用 C 编译器；SSH/HTTPS 传输、CLI 和依赖自测构建关闭。
-服务只在本机不同仓库之间传输对象，不接受远程 URL。
-
-分发二进制须附带 libgit2 的 COPYING 和依赖许可声明；libgit2 采用 GPLv2 加链接例外，
-不能省略其许可证。依赖源码位于构建目录的 `_deps/codex_libgit2-src`。
 
 ## 执行边界与冲突
 
-本地网页读取仓库使用 libgit2 API。多人服务仍将仓库操作放在受限子进程中运行：
-同一可执行文件的内部 worker 直接调用 libgit2，只获得当前工作区、可信仓库以及明确允许读取的来源仓库。
+本地网页读取仓库使用 MiniGit API。多人服务仍将仓库操作放在受限子进程中运行：
+同一可执行文件的内部 worker 直接调用 MiniGit，只获得当前工作区、可信仓库以及明确允许读取的来源仓库。
 保持原来的超时、输出限制、任务队列、成员权限、审批和请求去重。没有因嵌入库而移除系统沙箱。
 
 合并前要求工作区干净，执行时重新校验来源和目标 SHA。先使用内存索引合并：
@@ -47,10 +35,10 @@ Windows 的 Agent 沙箱仍未实现，依赖该沙箱的多人 worker 会拒绝
 ## 验证
 
 ```sh
-node tests/libgit2_trial.cjs build-libgit2/codex-cpp
-node tests/native_smoke.cjs build-libgit2/codex-cpp
-node tests/agent_git_test.cjs build-libgit2/codex-cpp
-CODEX_TEST_NO_GIT=1 node tests/native_web_test.cjs build-libgit2/codex-cpp
+node tests/minigit_web_test.cjs build-minigit/codex-cpp
+node tests/native_smoke.cjs build-minigit/codex-cpp
+node tests/agent_git_test.cjs build-minigit/codex-cpp
+CODEX_TEST_NO_GIT=1 node tests/native_web_test.cjs build-minigit/codex-cpp
 ```
 
 第一项用 Git 准备独立预期输出，应用以空 PATH 运行；覆盖空仓库、状态、HEAD、
@@ -62,7 +50,7 @@ Linux 需要可用的 bubblewrap 沙箱与 curl；本地测试不消耗模型额
 
 ## Agent 补丁与结构化 Git 工具
 
-apply_patch 直接使用 libgit2，不调用 git apply，也不经过 Shell。
+apply_patch 使用内置文本补丁解析器，不调用 git apply，也不经过 Shell。
 输入仍是 unified Git diff（不是 *** Begin Patch 格式）。支持普通目录以及已有 Git 仓库中的
 新增、修改、删除、重命名；不修改真实仓库的暂存区。先验证所有路径、再预检查整份补丁，
 不匹配的补丁在实际写入前拒绝；操作系统 I/O 故障或中途取消后仍需检查实际文件，不能盲目重放。
@@ -83,7 +71,7 @@ apply_patch 直接使用 libgit2，不调用 git apply，也不经过 Shell。
 ```
 
 ```json
-{"operation":"stage","reference":"","target":"上次读取的40位HEAD","message":"","paths":["src/main.cpp"]}
+{"operation":"stage","reference":"","target":"上次读取的完整HEAD","message":"","paths":["src/main.cpp"]}
 ```
 
 这些接口只操作当前工作区及其内部 Git 元数据；不接受命令字符串、任意 Git 参数或外部仓库路径。

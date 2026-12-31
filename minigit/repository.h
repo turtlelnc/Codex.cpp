@@ -31,6 +31,8 @@ struct Head {
 class Repository {
 public:
   // Open the specified worktree root or Git directory. Discover also checks parents.
+  static Repository hosted(const std::filesystem::path &directory, const std::filesystem::path &workspace);
+  bool is_hosted() const noexcept { return hosted_; }
   static Repository open(const std::filesystem::path &directory);
   static std::optional<Repository> discover(const std::filesystem::path &directory);
 
@@ -47,6 +49,7 @@ public:
 
 private:
   Repository() = default;
+  bool hosted_ = false;
   static std::optional<Repository> probe(const std::filesystem::path &directory);
   std::map<std::string, Reference> branch_refs() const;
 

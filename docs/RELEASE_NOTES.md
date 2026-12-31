@@ -82,7 +82,7 @@ its executable permission. Bare downloads may lose this permission: run
 `chmod +x codex-cpp-<platform>` before launching those from Terminal.
 Use `./codex-cpp-<platform> web --root /path/to/project` or start the TUI directly.
 
-WebUI, libgit2 and libcurl are embedded; Windows uses static CRT and system TLS,
+WebUI, MiniGit and libcurl are embedded; Windows uses static CRT and system TLS,
 macOS uses static OpenSSL with system certificate trust, Linux uses static
 musl/OpenSSL and embedded bubblewrap.
 No Python, Node, system Git, curl executable, extra DLLs or web directory is

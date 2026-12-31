@@ -14,7 +14,7 @@
 // Plugin services compose the model, Agent, tools, prompts, journal and WebUI.
 // OS isolation and account/project authorization remain trusted host infrastructure.
 //
-// Build (CMake automatically compiles and links libgit2):
+// Build (CMake automatically compiles and links MiniGit):
 //   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 //   cmake --build build --parallel 2
 //
@@ -24,11 +24,12 @@
 // Model transport uses embedded libcurl; restricted execution also needs an OS sandbox.
 #include <algorithm>
 #include "minigit/repository.h"
-#ifdef CODEX_MINIGIT_READ
+#include "minigit/write.h"
+#include "minigit/merge.h"
+#include "minigit/hosted.h"
 #include "minigit/diff.h"
 #include "minigit/log.h"
 #include "minigit/untracked.h"
-#endif
 #include <array>
 #include <cerrno>
 #include <chrono>

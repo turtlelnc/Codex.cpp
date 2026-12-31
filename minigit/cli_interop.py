@@ -154,3 +154,44 @@ if os.name == "posix":
             assert git(root, "status", "--porcelain") == b""
             git(root, "fsck", "--strict", "--no-dangling")
             print("PASS", fmt, "native staging, commit, Git fsck and lock contention")
+
+            # The checkout implementation refuses linked trees. Exercise clean
+            # and conflicting transitions in an independent ordinary worktree.
+            work = Path(tmp) / ("merge-" + fmt)
+            work.mkdir()
+            native(work, "init", fmt)
+            note = work / "note"
+            def save(content, message):
+                note.write_text(content)
+                native(work, "add", "note")
+                return native(work, "commit", message)
+
+            initial = save("one\ntwo\nthree\n", "base")
+            native(work, "branch", "topic/test")
+            native(work, "branch", "topic/test", fails=True)
+            native(work, "checkout", "topic/test")
+            side = save("ONE\ntwo\nthree\n", "topic")
+            native(work, "checkout", "main")
+            assert git(work, "rev-parse", "HEAD").strip() == initial
+            native(work, "merge", "topic/test")
+            assert git(work, "rev-parse", "HEAD").strip() == side
+            native(work, "branch", "other")
+            left = save("ONE\ntwo\nTHREE\n", "left")
+            native(work, "checkout", "other")
+            right = save("first\ntwo\nthree\n", "right")
+            native(work, "merge", "main")
+            assert note.read_text() == "first\ntwo\nTHREE\n"
+            assert git(work, "rev-parse", "HEAD^1", "HEAD^2").splitlines() == [right, left]
+            assert git(work, "status", "--porcelain") == b""
+            native(work, "checkout", "main")
+            saved = save("conflict\ntwo\nTHREE\n", "conflict")
+            index = work / ".git/index"
+            before = index.read_bytes()
+            native(work, "merge", "other", fails=True)
+            assert git(work, "rev-parse", "HEAD").strip() == saved
+            assert index.read_bytes() == before and note.read_text().startswith("conflict")
+            note.write_text("dirty")
+            native(work, "checkout", "other", fails=True)
+            assert note.read_text() == "dirty" and index.read_bytes() == before
+            git(work, "fsck", "--strict", "--no-dangling")
+            print("PASS", fmt, "branch, checkout, fast-forward, three-way merge and rollback")

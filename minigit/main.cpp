@@ -1,3 +1,4 @@
+#include "merge.h"
 #include "diff.h"
 #include "index.h"
 #include "log.h"
@@ -67,6 +68,17 @@ int main(int argc, char **argv) {
         minigit::initialize(root, argc == 4 ? argv[3] : "sha256");
         return 0;
       }
+      if (argc == 4 && (command == "branch" || command == "checkout" || command == "merge")) {
+        const auto repo = minigit::Repository::open(root);
+        if (command == "branch") minigit::create_branch(repo, argv[3]);
+        else if (command == "checkout") minigit::checkout(repo, argv[3]);
+        else {
+          const auto conflicts = minigit::merge(repo, argv[3], true);
+          for (const auto &path : conflicts) std::cerr << "Conflict: " << path << '\n';
+          if (!conflicts.empty()) return 1;
+        }
+        return 0;
+      }
       if (command == "add" && argc >= 4) {
         minigit::stage(minigit::Repository::open(root),
                        std::vector<std::string>(argv + 3, argv + argc));
@@ -97,7 +109,7 @@ int main(int argc, char **argv) {
                    "diff REPO\nListings emit NUL-delimited records.\n";
 #ifndef _WIN32
       std::cerr << "minigit init REPO [sha256|sha1] | minigit add REPO PATH... "
-                   "| minigit commit REPO MESSAGE\n";
+                   "| minigit commit REPO MESSAGE\nminigit branch|checkout|merge REPO NAME\n";
 #endif
       return 2;
     }

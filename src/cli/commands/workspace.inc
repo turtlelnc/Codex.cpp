@@ -62,7 +62,7 @@ CliSession::Action CliSession::workspace_command(const std::string &token, const
     return Action::Handled;
   }
   if (token == "/diff") {
-    auto r = run_libgit_tool("git_read", R"({"operation":"diff","reference":"","limit":20})", opt.root, false,
+    auto r = run_git_tool("git_read", R"({"operation":"diff","reference":"","limit":20})", opt.root, false,
                              opt.policy.sandbox);
     if (r.exit_code) {
       say(r.output, true);
@@ -72,7 +72,7 @@ CliSession::Action CliSession::workspace_command(const std::string &token, const
     std::string output = data && data->get("diff") ? data->get("diff")->str() : r.output;
     if (data && data->get("truncated") && data->get("truncated")->value == "true")
       output += "\n[truncated]\n";
-    auto status = run_libgit_tool("git_read", R"({"operation":"status","reference":"","limit":20})", opt.root,
+    auto status = run_git_tool("git_read", R"({"operation":"status","reference":"","limit":20})", opt.root,
                                   false, opt.policy.sandbox);
     auto rows = status.exit_code ? std::optional<Json>{}
                                  : parse_json(status.output.substr(status.output.find('\n') + 1));

@@ -8,7 +8,7 @@
 
 namespace minigit {
 
-// The bit positions match the libgit2 status API.
+// Stable status flag values used by the Web and Agent APIs.
 enum StatusFlag : unsigned {
   index_new = 1u << 0,
   index_modified = 1u << 1,

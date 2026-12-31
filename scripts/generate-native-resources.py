@@ -19,7 +19,7 @@ def byte_array(contents):
 
 def notices(bwrap_license):
     components = {
-        "libgit2": LICENSES / "libgit2.txt",
+        "zlib": LICENSES / "zlib.txt",
         "libcurl": LICENSES / "libcurl.txt",
         "OpenSSL": LICENSES / "OpenSSL.txt",
         "Marked": LICENSES / "marked.txt",

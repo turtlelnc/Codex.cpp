@@ -36,10 +36,10 @@ override output := build-native/$(platform_output)$(CONFIG)$(if $(filter 1,$(STA
 objects := $(output)/obj
 generated := $(output)/generated
 
-packages := libgit2 libcurl >= 7.85
+packages := zlib libcurl >= 7.85
+mini_sources := digest index object pack tree log status diff untracked write merge hosted
 ifeq ($(executable_suffix),)
-packages += libcrypto zlib
-mini_sources := digest index object pack tree log status diff untracked
+packages += libcrypto
 endif
 ifeq ($(SQLITE),1)
 packages += sqlite3 >= 3.31
@@ -63,7 +63,7 @@ dependency_probe := 1
 DEPS_LIBS := $(shell $(PKG_CONFIG) $(static_pkg_flag) --libs '$(packages)' 2>/dev/null)
 endif
 
-common_cppflags := $(if $(mini_sources),-DCODEX_MINIGIT_READ=1) -I. $(DEPS_CFLAGS) $(sqlite_flags)
+common_cppflags := -I. $(DEPS_CFLAGS) $(sqlite_flags)
 common_cxxflags := -std=c++17 $(config_flags) -pthread
 common_cflags := -std=c11 $(config_flags) -pthread
 miniweb_cppflags := -D_GNU_SOURCE -Iminiweb/src -Iminiweb/third_party -Iminiweb/third_party/quickjs

@@ -6,7 +6,6 @@
 #include <csignal>
 #include <cwctype>
 #include <regex>
-#include <git2.h>
 #include "codex_resources.h"
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -538,4 +537,4 @@ int main(int argc, char **argv) {
 }
 } // namespace native_web
 
-static ToolResult run_libgit_tool(const std::string &tool,const std::string &arguments,const fs::path &root,bool write,SandboxMode mode,const std::function<void()> &tick,bool watch){return native_web::run_agent_tool(tool,arguments,root,write,mode,tick,watch);}
+static ToolResult run_git_tool(const std::string &tool,const std::string &arguments,const fs::path &root,bool write,SandboxMode mode,const std::function<void()> &tick,bool watch){return native_web::run_agent_tool(tool,arguments,root,write,mode,tick,watch);}
