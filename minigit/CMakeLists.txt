@@ -39,12 +39,25 @@ if(Git_FOUND)
 endif()
 
 add_executable(minigit main.cpp)
+option(MINIGIT_HTTP "Build standalone Git smart HTTP commands" OFF)
+if(MINIGIT_HTTP)
+  find_package(CURL 7.85 REQUIRED)
+  target_sources(minigit PRIVATE remote.cpp transfer_pack.cpp)
+  target_compile_definitions(minigit PRIVATE MINIGIT_HTTP=1)
+  target_link_libraries(minigit PRIVATE CURL::libcurl)
+endif()
 target_link_libraries(minigit PRIVATE codex-minigit)
 add_executable(minigit-tree-test tree_test.cpp)
 target_link_libraries(minigit-tree-test PRIVATE codex-minigit ZLIB::ZLIB)
 add_test(NAME minigit-tree COMMAND minigit-tree-test)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Git_FOUND AND Python3_Interpreter_FOUND)
+  if(MINIGIT_HTTP)
+    add_test(NAME minigit-smart-http COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/remote_interop.py" "$<TARGET_FILE:minigit>")
+  endif()
+  add_test(NAME minigit-merge-interop COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/merge_interop.py" "$<TARGET_FILE:minigit>")
   add_test(NAME minigit-write-interop COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/write_interop.py" "$<TARGET_FILE:minigit>")
   add_test(NAME minigit-cli-interop COMMAND "${Python3_EXECUTABLE}"

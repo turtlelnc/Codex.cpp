@@ -14,9 +14,11 @@ MiniGit is the application Git backend. See [operator notes](MINIGIT.md) and [fo
 
 The generic shell tool can execute system Git when the requested command and environment permit it. The test harnesses also use external Git to create fixtures, simulate an external client, and independently verify results. The Alpine release script installs Git in its build environment. The native Git paths above launch the application itself or call MiniGit directly.
 
+The standalone CLI can opt into smart HTTP. The application does not link the remote command dispatcher or expose it through the Agent. All pushes require an explicit URL and local branch. The workflow tests use a disposable loopback Git server.
+
 ## Build dependencies
 
-The main application builds the in-tree MiniGit sources, links zlib for object compression and uses OpenSSL Crypto or Windows BCrypt for object IDs. The Windows CMake build fetches a pinned zlib archive. Windows supports offline repository initialization, staging, commits and local branch creation. Agent and hosted sandbox writes remain unavailable on Windows. GNU Make uses installed development libraries. Test fixtures use Git independently.
+The main application builds the in-tree MiniGit sources, links zlib for object compression and uses OpenSSL Crypto or Windows BCrypt for object IDs. The Windows CMake build fetches a pinned zlib archive. Windows supports offline repository initialization, staging, commits, local branch creation, checkout and merge. Agent and hosted sandbox writes remain unavailable on Windows. GNU Make uses installed development libraries. Test fixtures use Git independently.
 
 ## Compatibility and integrity
 

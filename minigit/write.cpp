@@ -288,7 +288,6 @@ struct ReferenceLock {
   }
 };
 
-#ifndef _WIN32
 Files target_files(const Repository &repo, const std::string &commit_id) {
   auto root = commit_tree(repo, commit_id);
   if (!root)
@@ -329,6 +328,7 @@ Files target_files(const Repository &repo, const std::string &commit_id) {
 
 // Stage replacements and hold removed files on the same filesystem, so
 // rolling back the worktree requires neither rereading objects nor writing data.
+#ifndef _WIN32
 class WorktreeUpdate {
   struct Change {
     std::unique_ptr<Directory> folder;
@@ -467,6 +467,10 @@ public:
   void finish() { committed = true; }
 };
 
+#else
+#include "windows_worktree.inc"
+#endif
+
 void switch_tree(const Repository &repo, const Directory &git, Lock &index, Lock &ref,
                  const std::string &target, const std::string &ref_value, bool hard = false) {
   auto before = files(repo, hard && repo.is_hosted());
@@ -532,7 +536,6 @@ bool ancestor(const Repository &repo, const std::string &wanted, const std::stri
   return false;
 }
 
-#endif
 } // namespace
 
 void create_branch(const Repository &repo, const std::string &branch) {
@@ -554,7 +557,6 @@ void create_branch(const Repository &repo, const std::string &branch) {
   update.lock->publish(*current.object_id + "\n", false);
 }
 
-#ifndef _WIN32
 void checkout(const Repository &repo, const std::string &branch) {
   check_repo(repo);
   const auto ref = branch_ref(branch);
@@ -628,7 +630,7 @@ void publish_merge(const Repository &repo, const std::string &expected_head, con
   if (repo.is_hosted())
     Lock(git, "MERGE_HEAD").publish(merge_commit + "\n", false);
   switch_tree(repo, git, index, *update.lock, merge_commit, merge_commit + "\n");
-  if (repo.is_hosted() && unlinkat(git.fd, "MERGE_HEAD", 0) != 0)
+  if (repo.is_hosted() && !std::filesystem::remove(repo.git_dir() / "MERGE_HEAD"))
     throw Error("Cannot remove hosted merge recovery marker");
 }
 
@@ -653,5 +655,4 @@ std::string write_object(const Repository &repo, const std::string &type, const 
     throw Error("Invalid object type");
   return store(repo, type, data);
 }
-#endif
 } // namespace minigit

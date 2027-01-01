@@ -10,7 +10,7 @@
 
 [源码结构与回归测试](docs/ARCHITECTURE.md) 介绍了各模块的职责、命令分发顺序及独立测试方式。
 
-[独立 MiniGit](minigit/README.md) 可以用 `make -C minigit` 编译。Linux 和 macOS 支持本地写入、分支切换和合并。Windows 独立 CLI 支持初始化、暂存、提交和创建分支。切换分支、合并和沙箱内写入仍需要 POSIX 环境。内置 Git 暂不支持网络远端。
+[独立 MiniGit](minigit/README.md) 可通过 `make -C minigit` 编译。Windows、Linux 和 macOS 支持本地分支切换和三方合并。使用 `make -C minigit HTTP=1` 可为独立 CLI 启用 HTTPS 单分支克隆、抓取和推送。Agent 未开放网络 Git 命令，Windows 仍缺少运行 Agent 写入所需的沙箱。
 
 ## 编译
 

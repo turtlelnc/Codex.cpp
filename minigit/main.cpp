@@ -1,3 +1,6 @@
+#ifdef MINIGIT_HTTP
+#include "remote.h"
+#endif
 #include "hosted.h"
 #include "merge.h"
 #include "diff.h"
@@ -63,6 +66,10 @@ int main(int argc, char **argv) {
   try {
     if (argc >= 3) {
       const std::string_view command(argv[1]);
+#ifdef MINIGIT_HTTP
+      if (command == "clone" || command == "fetch" || command == "push")
+        return minigit::remote_command(argc, argv);
+#endif
       const auto root = std::filesystem::u8path(argv[2]);
       if (command == "init" && argc <= 4) {
         minigit::initialize(root, argc == 4 ? argv[3] : "sha256");
@@ -76,18 +83,16 @@ int main(int argc, char **argv) {
         minigit::create_branch(minigit::Repository::open(root), argv[3]);
         return 0;
       }
-#ifndef _WIN32
       if (argc == 4 && (command == "checkout" || command == "merge")) {
         const auto repo = minigit::Repository::open(root);
         if (command == "checkout") minigit::checkout(repo, argv[3]);
         else {
-          const auto conflicts = minigit::merge(repo, argv[3], true);
+          const auto conflicts = minigit::merge(repo, minigit::resolve_commit(repo, argv[3]), true);
           for (const auto &path : conflicts) std::cerr << "Conflict: " << path << '\n';
           if (!conflicts.empty()) return 1;
         }
         return 0;
       }
-#endif
       if (command == "add" && argc >= 4) {
         minigit::stage(minigit::Repository::open(root),
                        std::vector<std::string>(argv + 3, argv + argc));
@@ -117,8 +122,9 @@ int main(int argc, char **argv) {
                    "diff REPO\nListings emit NUL-delimited records.\n";
       std::cerr << "minigit init REPO [sha256|sha1] | minigit add REPO PATH... "
                    "| minigit commit REPO MESSAGE\nminigit init-bare REPO [BRANCH] | minigit branch REPO NAME\n";
-#ifndef _WIN32
       std::cerr << "minigit checkout|merge REPO NAME\n";
+#ifdef MINIGIT_HTTP
+      std::cerr << "minigit clone URL DEST [BRANCH] | minigit fetch REPO URL [BRANCH] | minigit push REPO URL BRANCH [--auth]\n";
 #endif
       return 2;
     }

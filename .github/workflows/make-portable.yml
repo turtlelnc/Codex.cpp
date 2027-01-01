@@ -50,6 +50,9 @@ jobs:
       - name: Verify Windows metadata writes against Git
         shell: pwsh
         run: python minigit/write_interop.py build-native/minigit/minigit.exe
+      - name: Verify Windows merge and checkout
+        shell: pwsh
+        run: python minigit/merge_interop.py build-native/minigit/minigit.exe
 
   alpine-x86-make:
     runs-on: ubuntu-24.04

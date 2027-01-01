@@ -19,6 +19,16 @@ inline fs::path component(const std::string &name) {
   if (name.empty() || name.find_first_of("\\/:*?\"<>|") != name.npos ||
       name.find('\0') != name.npos || name.back() == '.' || name.back() == ' ')
     throw Error("Invalid Windows metadata path");
+  auto stem = name.substr(0, name.find('.'));
+  while (!stem.empty() && stem.back() == ' ')
+    stem.pop_back();
+  for (auto &letter : stem)
+    if (letter >= 'a' && letter <= 'z')
+      letter -= 'a' - 'A';
+  if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+      ((stem.compare(0, 3, "COM") == 0 || stem.compare(0, 3, "LPT") == 0) &&
+       stem.size() == 4 && stem.back() >= '1' && stem.back() <= '9'))
+    throw Error("Invalid Windows metadata path");
   return fs::u8path(name);
 }
 
@@ -75,7 +85,7 @@ public:
     if (!lock.empty())
       DeleteFileW(lock.c_str());
   }
-  void publish(std::string_view data, bool replace = true) {
+  void prepare(std::string_view data) {
     while (!data.empty()) {
       DWORD written = 0;
       auto chunk =
@@ -89,11 +99,17 @@ public:
     if (!CloseHandle(handle))
       throw Error("Cannot close Git metadata");
     handle = INVALID_HANDLE_VALUE;
+  }
+  void install(bool replace = true) {
     if (!MoveFileExW(lock.c_str(), target.c_str(),
                      MOVEFILE_WRITE_THROUGH |
                          (replace ? MOVEFILE_REPLACE_EXISTING : 0)))
       throw Error("Cannot publish " + target.u8string());
     lock.clear();
+  }
+  void publish(std::string_view data, bool replace = true) {
+    prepare(data);
+    install(replace);
   }
 };
 #else

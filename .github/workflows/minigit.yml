@@ -17,12 +17,12 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev zlib1g-dev git pkg-config python3
+          sudo apt-get install -y libssl-dev zlib1g-dev libcurl4-openssl-dev git pkg-config python3
       - name: Build standalone MiniGit and compare binary output without CMake
         run: make -C minigit -j2 interop
       - name: Build with strict warnings
         run: |
-          cmake -S minigit -B build/minigit -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic -Werror"
+          cmake -S minigit -B build/minigit -DMINIGIT_HTTP=ON -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wpedantic -Werror"
           cmake --build build/minigit --parallel 2
       - name: Compare with standard Git
         run: ctest --test-dir build/minigit --output-on-failure --no-tests=error
