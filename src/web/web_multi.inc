@@ -256,7 +256,7 @@ struct HostedService : Service {
     auto result = git(user, id, personal, {"merge", "--no-ff", "--no-edit", ref}, true);
     J outcome;
     if (result.code) {
-      require(result.code == 1, "libgit2 merge failed; inspect workspace before retrying");
+      require(result.code == 1, "MiniGit merge failed; inspect workspace before retrying");
       auto paths = result.out;
       require(!fs::exists(repository(user, id, personal) / "MERGE_HEAD"),
               "Merge abort incomplete; administrator must inspect repository before recovery");

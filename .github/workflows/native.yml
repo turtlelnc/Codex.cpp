@@ -23,23 +23,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: cmake -S . -B build-libgit2 -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build-libgit2 --parallel 4
-      - run: node tests/libgit2_trial.cjs build-libgit2/codex-cpp
-      - run: node tests/native_smoke.cjs build-libgit2/codex-cpp
-      - run: node tests/standalone_test.cjs build-libgit2/codex-cpp
+      - run: cmake -S . -B build-minigit -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-minigit --parallel 4
+      - run: node tests/minigit_web_test.cjs build-minigit/codex-cpp
+      - run: node tests/native_smoke.cjs build-minigit/codex-cpp
+      - run: node tests/standalone_test.cjs build-minigit/codex-cpp
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap curl git
-      - run: node tests/native_web_test.cjs build-libgit2/codex-cpp
+      - run: node tests/minigit_branches_test.cjs build-minigit/codex-cpp
+      - run: node tests/native_web_test.cjs build-minigit/codex-cpp
         env:
           CODEX_TEST_NO_GIT: 1
-      - run: node tests/agent_git_test.cjs build-libgit2/codex-cpp
-      - run: node tests/agent_step_limit_test.cjs build-libgit2/codex-cpp
-      - run: node tests/subagent_test.cjs build-libgit2/codex-cpp
-      - run: node tests/team_service_test.cjs build-libgit2/codex-cpp
-      - run: node tests/tui_team_test.cjs build-libgit2/codex-cpp
-      - run: node tests/team_remote_tui_test.cjs build-libgit2/codex-cpp
-      - run: node tests/direct_team_test.cjs build-libgit2/codex-cpp
-      - run: node tests/review_regressions.cjs build-libgit2/codex-cpp
+      - run: node tests/agent_git_test.cjs build-minigit/codex-cpp
+      - run: node tests/agent_step_limit_test.cjs build-minigit/codex-cpp
+      - run: node tests/subagent_test.cjs build-minigit/codex-cpp
+      - run: node tests/team_service_test.cjs build-minigit/codex-cpp
+      - run: node tests/tui_team_test.cjs build-minigit/codex-cpp
+      - run: node tests/team_remote_tui_test.cjs build-minigit/codex-cpp
+      - run: node tests/direct_team_test.cjs build-minigit/codex-cpp
+      - run: node tests/review_regressions.cjs build-minigit/codex-cpp
   build-and-smoke:
     strategy:
       fail-fast: false
@@ -80,6 +81,7 @@ jobs:
           node tests/compaction_history_test.cjs "$binary"
           node tests/agent_failure_test.cjs "$binary"
           node tests/reasoning_continuation_test.cjs "$binary"
+          node tests/provider_history_test.cjs "$binary"
           node tests/provider_budget_restart_test.cjs "$binary"
           node tests/portable_data_test.cjs "$binary"
           node tests/portable_update_test.cjs "$binary"
@@ -171,9 +173,9 @@ jobs:
       - if: runner.os == 'Windows'
         run: node tests/direct_team_test.cjs build/Release/codex-cpp.exe
       - if: runner.os != 'Windows'
-        run: node tests/libgit2_trial.cjs build/codex-cpp
+        run: node tests/minigit_web_test.cjs build/codex-cpp
       - if: runner.os == 'Windows'
-        run: node tests/libgit2_trial.cjs build/Release/codex-cpp.exe
+        run: node tests/minigit_web_test.cjs build/Release/codex-cpp.exe
       - name: Publish build diagnostics
         if: failure()
         shell: bash

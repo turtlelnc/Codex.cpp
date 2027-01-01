@@ -5,16 +5,80 @@
 浏览器就是客户端：本地模式操作本机工作区，服务器模式操作服务器上的工作区。
 保留文件树、编辑器、工具审批、会话记录、两级模型菜单与自定义模型提供商。
 
-程序始终使用 [内置 Git（libgit2）](docs/LIBGIT2_TRIAL.md)：网页 Diff、多人协作、
+程序使用 [内置 MiniGit](docs/MINIGIT.md) 处理网页 Diff、多人协作、
 `apply_patch` 和 `git_read` / `git_write` 模型工具均无需系统 Git，沿用只读限制、写审批和系统沙箱。
 
 [源码结构与回归测试](docs/ARCHITECTURE.md) 介绍了各模块的职责、命令分发顺序及独立测试方式。
 
+[独立 MiniGit](minigit/README.md) 可通过 `make -C minigit` 编译。Windows、Linux 和 macOS 支持本地分支切换和三方合并。使用 `make -C minigit HTTP=1` 可为独立 CLI 启用 HTTPS 单分支克隆、抓取和推送。Agent 未开放网络 Git 命令，Windows 仍缺少运行 Agent 写入所需的沙箱。
+
 ## 编译
+
+### 本地 Make 构建
+
+使用 GNU Make、支持 C++17 的 C/C++ 编译器、Python 3.10+ 和
+`pkg-config` 直接构建。先安装 zlib 和 libcurl（7.85+）开发包。Linux 与 macOS 还需要 OpenSSL。
+Debian/Ubuntu 上所需的基本开发包是：
+
+```sh
+sudo apt-get install build-essential python3 pkg-config libcurl4-openssl-dev libssl-dev zlib1g-dev
+./build.sh --release --offline --jobs 2
+./build-native/release/codex-cpp --help
+```
+
+脚本始终离线，只使用已安装的库。可用 `PKG_CONFIG_PATH` 选择其他本地安装，
+或同时设置 `DEPS_CFLAGS` 和 `DEPS_LIBS` 指定编译及链接参数。也可直接执行
+`make -j2`。网页、字体、内置技能、插件模板、MiniWeb 脚本及许可证会编入程序。
+`--licenses` 中的 zlib 与 libcurl 上游许可文本取自 CMake 固定的
+zlib 1.3.1 及 curl 8.23.0 源码。
+
+默认配置为 `--release`。可选择 `--debug`，或加上 `--sqlite`（需 SQLite 3.31+
+开发包）。Linux 的 `--static` 需要所有直接和传递依赖的静态库。各组合独立增量构建，
+例如 `--debug --sqlite` 的产物为 `build-native/debug-sqlite/codex-cpp`。
+`--test` 需 Node.js 并运行核心、运行时、CLI 和 HTTP 传输测试。
+`--minimal --test` 仅运行帮助与许可证的快速检查，包含同样的程序功能。
+`--clean` 清理指定组合的构建目录。
+如需嵌入已有的 Linux bubblewrap 可执行文件，同时设置 `BWRAP` 和 `BWRAP_LICENSE`
+为该程序及其许可证的本地路径。
+
+macOS 使用 Homebrew 的 GNU Make 和开发库：
+
+```sh
+brew install make pkgconf curl openssl@3 sqlite zlib
+export PKG_CONFIG_PATH="$(brew --prefix zlib)/lib/pkgconfig:$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig"
+MAKE=gmake ./build.sh --release --offline --jobs 2
+./build-native/macos/release/codex-cpp --help
+```
+
+Windows x64 使用 MSYS2 UCRT64。先在 UCRT64 终端安装开发工具与库：
+
+```sh
+pacman -S --needed make mingw-w64-ucrt-x86_64-{gcc,pkgconf,zlib,curl,python,sqlite3}
+```
+
+然后从 PowerShell 7 构建。MSYS2 装在其他目录时传入 `-Msys2Root`。
+`-Sqlite`、`-Debug`、`-Minimal`、`-Test` 和 `-Clean` 对应同名的 shell 选项。
+
+```powershell
+.\build.ps1 -Release -Offline -Jobs 2
+```
+
+产物为 `build-native/windows/release/codex-cpp.exe`。从 UCRT64 终端启动它，
+以便加载 MSYS2 的动态库。完整测试需要 Node.js。
+
+iSH 的 32 位 Alpine 环境可用下列维护工具和系统库构建。CI 使用 x86 Alpine
+容器检查构建和命令行启动，实际 iSH 设备上的运行还需验证。
+
+```sh
+apk add g++ make pkgconf python3 curl-dev openssl-dev zlib-dev linux-headers
+./build.sh --debug --minimal --offline --jobs 1 --test
+```
+
+### CMake 构建
 
 需要 CMake、C/C++ 编译器（主程序 C++17），不需要 Python。构建时需保留 `src/` 和 `codex_runtime.inc`；
 CMake 将网页资源直接编入程序；`web/` 目录仅在开发和覆盖页面时使用。
-Linux/macOS 构建另需 OpenSSL 开发包及静态库；Windows 使用系统 Schannel。
+Linux/macOS 构建另需 OpenSSL 和 zlib 开发包及静态库；Windows 使用系统 Schannel。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -23,8 +87,8 @@ cmake --build build --config Release --parallel 2
 
 Linux/macOS/Termux 产物通常是 `build/codex-cpp`；Windows 可使用 Visual Studio 或 MinGW，
 Visual Studio 产物通常是 `build/Release/codex-cpp.exe`。
-首次配置会下载固定版本 libgit2、libcurl 并校验 SHA-256，之后复用缓存；
-离线构建可加 `-DFETCHCONTENT_SOURCE_DIR_CODEX_LIBGIT2=/path/to/libgit2` 和
+首次配置会下载固定版本 libcurl 并校验 SHA-256，之后复用缓存；
+Windows 还会下载 zlib。离线构建可用 `-DFETCHCONTENT_SOURCE_DIR_CODEX_ZLIB=/path/to/zlib`（Windows）和
 `-DFETCHCONTENT_SOURCE_DIR_CODEX_CURL=/path/to/curl` 指定已取得的依赖源码。
 
 后端开关和系统 Git 回退实现已移除；旧缓存中的关闭选项也不会再禁用内置 Git。
@@ -48,7 +112,7 @@ Linux/Unix 下产物为 `build-gcc/codex-cpp`。启动本地网页：
 ```
 
 打开 `http://127.0.0.1:8765`。以上命令不需要额外的内置 Git 启用宏；
-CMake 会用指定的 g++ 编译 C++17 主程序，并生成内嵌网页、构建和链接 libgit2、libcurl 等依赖。
+CMake 会用指定的 g++ 编译 C++17 主程序，并生成内嵌网页、构建和链接 libcurl 等依赖。
 单独执行 `g++ codex.cpp -o codex-cpp` 不足以完成当前项目的构建。
 需要查看具体编译、链接命令时，执行 `cmake --build build-gcc --config Release --verbose`。
 

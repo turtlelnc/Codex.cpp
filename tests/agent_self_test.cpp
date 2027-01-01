@@ -1,4 +1,4 @@
-// Core checks; build with the CMake codex-self-test target (links libgit2).
+// Core checks; build with the CMake codex-self-test target (links MiniGit).
 #include "../codex_runtime.inc"
 
 static bool self_test(const fs::path& root){int failed = 0;std::error_code root_ec;fs::create_directories(root,root_ec);

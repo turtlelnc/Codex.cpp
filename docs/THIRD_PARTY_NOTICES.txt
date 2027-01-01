@@ -1,4 +1,4 @@
-Codex.cpp statically includes libgit2 (GPLv2 with linking exception) and
+Codex.cpp statically includes zlib (zlib license) and
 libcurl (curl license). Full upstream license texts follow below.
 Linux releases include OpenSSL (Apache-2.0) and bubblewrap (LGPL-2.0-or-later).
 The pinned source URLs and build instructions are in CMakeLists.txt and

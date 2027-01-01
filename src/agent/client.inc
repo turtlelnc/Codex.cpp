@@ -85,7 +85,7 @@ struct ApiClient {
         reset();
       reply = native_http(url, body, headers, false, consume, tick, watch, true, 1800);
       bool retry = reply.status == 429 || reply.status == 502 || reply.status == 503 || reply.status == 504 ||
-                   (reply.status == 0 && reply.error.rfind("curl failed:", 0) == 0);
+                   (reply.status == 0 && reply.failed_before_connect);
       if (reply.status == 429)
         if (auto parsed = parse_json(reply.body))
           if (auto error = parsed->get("error")) {
@@ -96,6 +96,7 @@ struct ApiClient {
                 code == "project_spend_limit_exceeded")
               retry = false;
           }
+      // There may be provider work even if the connection closes before headers.
       // Never replay after any SSE data frame, including a partial tool call.
       if (!retry || attempt == 2 || reply.body.find("data:") != std::string::npos)
         return reply;

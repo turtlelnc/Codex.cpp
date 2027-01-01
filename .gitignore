@@ -12,7 +12,8 @@ __pycache__/
 /build-gitx/
 /codex-cpp.exe
 /codex-self-test.exe
-/build-libgit2/
+/build-minigit/
 /build-default-git/
 /build-release/
 /dist/
+/build-native/

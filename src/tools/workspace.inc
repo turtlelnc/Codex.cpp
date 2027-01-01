@@ -224,7 +224,7 @@ public:
     return {r.exit_code, "exit_code=" + std::to_string(r.exit_code) + "\n" + r.output};
   }
 };
-static ToolResult run_libgit_tool(const std::string &, const std::string &, const fs::path &, bool,
+static ToolResult run_git_tool(const std::string &, const std::string &, const fs::path &, bool,
                                   SandboxMode, const std::function<void()> & = {}, bool = false);
 class ApplyPatchTool final : public ToolRuntime {
 public:
@@ -249,6 +249,6 @@ public:
     auto patch = json_string_field(args, "patch");
     if (!patch)
       return {2, "ERROR: missing patch"};
-    return run_libgit_tool("apply_patch", args, root, true, mode, tick, watch);
+    return run_git_tool("apply_patch", args, root, true, mode, tick, watch);
   }
 };
