@@ -35,6 +35,7 @@ test: all $(tests)
 	@set -e; for test in $(tests); do "$$test"; done
 interop: test
 	python3 cli_interop.py $(out)/minigit
+	python3 write_interop.py $(out)/minigit
 clean:
 	@test ! -L ../build-native && rm -rf ../build-native/minigit
 -include $(wildcard $(out)/*.d)

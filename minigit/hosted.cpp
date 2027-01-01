@@ -1,16 +1,13 @@
 #include "hosted.h"
+#include "metadata_io.h"
 #include "log.h"
 #include "tree.h"
 #include "write.h"
 
+#include <memory>
 #include <unordered_map>
 
 #include <fstream>
-#ifndef _WIN32
-#include <cerrno>
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 namespace minigit {
@@ -20,38 +17,8 @@ bool hexadecimal(std::string_view text) {
   return !text.empty() && text.find_first_not_of("0123456789abcdef") == text.npos;
 }
 
-#ifndef _WIN32
-void publish(const fs::path &path, const std::string &data, bool replace) {
-  auto lock = path;
-  lock += ".lock";
-  int fd = ::open(lock.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-  if (fd < 0) throw Error("Cannot lock Git path: " + path.u8string());
-  struct Cleanup {
-    int fd;
-    const fs::path &lock;
-    bool renamed = false;
-    ~Cleanup() {
-      ::close(fd);
-      if (!renamed) ::unlink(lock.c_str());
-    }
-  } cleanup{fd, lock};
-  std::string_view pending(data);
-  while (!pending.empty()) {
-    const auto count = ::write(fd, pending.data(), pending.size());
-    if (count < 0 && errno == EINTR) continue;
-    if (count <= 0) throw Error("Cannot write Git path: " + path.u8string());
-    pending.remove_prefix(static_cast<std::size_t>(count));
-  }
-  if (::fsync(fd) != 0) throw Error("Cannot flush Git path: " + path.u8string());
-  if (replace ? ::rename(lock.c_str(), path.c_str()) != 0 : ::link(lock.c_str(), path.c_str()) != 0)
-    throw Error("Cannot publish Git path: " + path.u8string());
-  cleanup.renamed = replace;
-}
-
-void directory(const fs::path &path) {
-  if (!fs::create_directory(path) && !fs::is_directory(fs::symlink_status(path)))
-    throw Error("Expected a real Git directory: " + path.u8string());
-}
+using metadata_io::Directory;
+using metadata_io::Lock;
 
 bool valid_branch(std::string_view branch) {
   if (branch.empty() || branch.back() == '.' || branch.find("..") != branch.npos ||
@@ -70,6 +37,7 @@ bool valid_branch(std::string_view branch) {
   return false;
 }
 
+#ifndef _WIN32
 void transfer(const Repository &repo, const std::string &id, const Object &object) {
   const char *type = nullptr;
   switch (object.type) {
@@ -102,18 +70,16 @@ std::string resolve_commit(const Repository &repo, std::string_view reference) {
   return std::move(entry.front().id);
 }
 
-#ifndef _WIN32
 void initialize_bare(const fs::path &root, std::string_view branch) {
   if (!valid_branch(branch) || !fs::is_directory(fs::symlink_status(root)) || !fs::is_empty(root))
     throw Error("Bare Git initialization requires a new directory and valid branch");
-  directory(root / "objects");
-  directory(root / "refs");
-  directory(root / "refs/heads");
-  directory(root / "refs/tags");
-  publish(root / "config", "[core]\nrepositoryformatversion = 0\nbare = true\n", false);
-  publish(root / "HEAD", "ref: refs/heads/" + std::string(branch) + '\n', false);
+  Directory git(root), objects(git, "objects", true), refs(git, "refs", true),
+      heads(refs, "heads", true), tags(refs, "tags", true);
+  Lock(git, "config").publish("[core]\nrepositoryformatversion = 0\nbare = true\n", false);
+  Lock(git, "HEAD").publish("ref: refs/heads/" + std::string(branch) + '\n', false);
 }
 
+#ifndef _WIN32
 void fetch_local(const Repository &repo, const Repository &source, std::string_view refspec) {
   if (!repo.is_hosted() || repo.object_id_hex_size() != source.object_id_hex_size() || refspec.empty())
     throw Error("Invalid local Git transfer");
@@ -166,18 +132,18 @@ void fetch_local(const Repository &repo, const Repository &source, std::string_v
     transfer(repo, id, *object);
   }
   if (resolve_commit(repo, tip) != tip) throw Error("Cannot validate Git transfer tip");
+  Directory git(repo.git_dir());
   if (!target_ref.empty()) {
     if (auto previous = repo.resolve_ref(target_ref); previous && seen.count(*previous) == 0)
       throw Error("Local Git transfer would overwrite a divergent branch");
-    auto path = repo.git_dir();
+    auto parent = std::make_unique<Directory>(repo.git_dir());
     for (auto slash = target_ref.find('/'); slash != target_ref.npos; slash = target_ref.find('/')) {
-      path /= fs::u8path(target_ref.substr(0, slash));
-      directory(path);
+      parent = std::make_unique<Directory>(*parent, std::string(target_ref.substr(0, slash)), true);
       target_ref.remove_prefix(slash + 1);
     }
-    publish(path / fs::u8path(target_ref), tip + '\n', true);
+    Lock(*parent, std::string(target_ref)).publish(tip + '\n', true);
   }
-  publish(repo.git_dir() / "FETCH_HEAD", tip + "\t\tlocal workspace\n", true);
+  Lock(git, "FETCH_HEAD").publish(tip + "\t\tlocal workspace\n", true);
 }
 #endif
 } // namespace minigit

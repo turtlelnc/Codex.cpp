@@ -1,6 +1,6 @@
 # 内置 MiniGit 与多人协作
 
-网页、终端和 Agent 共用仓库中的 C++17 MiniGit。构建方法见 [README](../README.md)，独立命令和格式限制见 [MiniGit](../minigit/README.md)。Linux 和 macOS 支持写入。Windows 使用系统 BCrypt 计算对象摘要，当前仅提供读取。
+网页、终端和 Agent 共用仓库中的 C++17 MiniGit。构建方法见 [README](../README.md)，独立命令和格式限制见 [MiniGit](../minigit/README.md)。Linux 和 macOS 支持写入。Windows 使用系统 BCrypt 计算对象摘要。独立 CLI 支持读取和离线写入（初始化、暂存、提交、创建分支），内部 worker 可以离线初始化裸仓库。Windows 上依赖沙箱的写请求仍会被拒绝。
 
 ## 构建
 

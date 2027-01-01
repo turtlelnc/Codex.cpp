@@ -22,12 +22,8 @@ int execute(const fs::path &directory, const fs::path &workspace, const std::vec
     require(args.size() == 4 && args[1] == "--bare" && args[2].rfind("--initial-branch=", 0) == 0 &&
                 fs::u8path(args[3]) == directory,
             "Unsupported initialization");
-#if !defined(_WIN32)
     minigit::initialize_bare(directory, args[2].substr(17));
     return 0;
-#else
-    throw std::runtime_error("Hosted Git writes are unavailable on this platform");
-#endif
   }
 
   const auto repo = minigit::Repository::hosted(directory, workspace);

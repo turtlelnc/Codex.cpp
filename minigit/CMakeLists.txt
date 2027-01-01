@@ -45,6 +45,8 @@ target_link_libraries(minigit-tree-test PRIVATE codex-minigit ZLIB::ZLIB)
 add_test(NAME minigit-tree COMMAND minigit-tree-test)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Git_FOUND AND Python3_Interpreter_FOUND)
+  add_test(NAME minigit-write-interop COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/write_interop.py" "$<TARGET_FILE:minigit>")
   add_test(NAME minigit-cli-interop COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/cli_interop.py" "$<TARGET_FILE:minigit>")
 endif()

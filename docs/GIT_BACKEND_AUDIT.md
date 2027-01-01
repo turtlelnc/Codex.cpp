@@ -16,7 +16,7 @@ The generic shell tool can execute system Git when the requested command and env
 
 ## Build dependencies
 
-The main application builds the in-tree MiniGit sources, links zlib for object compression and uses OpenSSL Crypto or Windows BCrypt for object IDs. The Windows CMake build fetches a pinned zlib archive. Windows writes are unavailable. GNU Make uses installed development libraries. Test fixtures use Git independently.
+The main application builds the in-tree MiniGit sources, links zlib for object compression and uses OpenSSL Crypto or Windows BCrypt for object IDs. The Windows CMake build fetches a pinned zlib archive. Windows supports offline repository initialization, staging, commits and local branch creation. Agent and hosted sandbox writes remain unavailable on Windows. GNU Make uses installed development libraries. Test fixtures use Git independently.
 
 ## Compatibility and integrity
 

@@ -44,6 +44,13 @@ jobs:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: ./build.ps1 -Debug -Sqlite -Offline -Jobs 2 -Test
 
+      - name: Build Windows MiniGit
+        shell: msys2 {0}
+        run: make -C minigit -j2 LDFLAGS=-static
+      - name: Verify Windows metadata writes against Git
+        shell: pwsh
+        run: python minigit/write_interop.py build-native/minigit/minigit.exe
+
   alpine-x86-make:
     runs-on: ubuntu-24.04
     steps:

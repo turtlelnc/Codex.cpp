@@ -25,9 +25,11 @@ The CLI takes a repository root or Git directory. Listings are binary, matching 
 - `log` prints up to 100 NUL-terminated ID and summary pairs separated by a tab. Use full IDs, branch or tag names, and common parent selectors such as `HEAD^2`. Abbreviated IDs, reflogs and shallow history boundaries are unsupported.
 - `diff` compares HEAD with the final contents of tracked regular files. It rejects linked and unmerged entries, detects binary data by content and does not run custom drivers. The CLI refuses truncated patches. Agent responses report truncation at the 80,000-byte output limit or when internal processing limits are reached.
 
-## Experimental local writes on Linux and macOS
+## Experimental local writes
 
-Use a disposable directory to try the standalone CLI. The application uses the same implementation for Agent and hosted writes.
+The standalone CLI supports `init`, `init-bare`, `add`, `commit` and `branch` on Windows, Linux and macOS. Checkout and merge require POSIX. Windows uses BCrypt and zlib. Offline initialization does not grant sandbox access to the Agent or team service.
+
+Use a disposable directory to try the standalone CLI.
 
 ```sh
 repo=$(mktemp -d)
@@ -38,6 +40,8 @@ printf 'hello\n' > "$repo/hello.txt"
 GIT_AUTHOR_NAME=Example GIT_AUTHOR_EMAIL=example@example.org "$mini" commit "$repo" "First commit"
 "$mini" log "$repo"
 ```
+
+`init-bare REPO [BRANCH]` initializes an existing empty directory with SHA-1 for hosted compatibility. It defaults to `main`. It refuses an invalid branch name or a nonempty destination.
 
 `init` requires an existing directory without a .git entry. It creates main and refuses reinitialization. `add` takes explicit repository-relative file names, including tracked deletions. It stores regular files, executable bits and symlink targets. It rewrites a full v2 index without optional extensions. Unmerged entries, special index flags, hardlinked files and submodules are unsupported. Local ignore rules apply to new files. No attributes, clean filters, line-ending conversion or global exclusions are applied.
 

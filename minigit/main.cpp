@@ -1,3 +1,4 @@
+#include "hosted.h"
 #include "merge.h"
 #include "diff.h"
 #include "index.h"
@@ -60,7 +61,6 @@ void list_tree(const minigit::Repository &repo, std::string_view path) {
 
 int main(int argc, char **argv) {
   try {
-#ifndef _WIN32
     if (argc >= 3) {
       const std::string_view command(argv[1]);
       const auto root = std::filesystem::u8path(argv[2]);
@@ -68,10 +68,18 @@ int main(int argc, char **argv) {
         minigit::initialize(root, argc == 4 ? argv[3] : "sha256");
         return 0;
       }
-      if (argc == 4 && (command == "branch" || command == "checkout" || command == "merge")) {
+      if (command == "init-bare" && argc <= 4) {
+        minigit::initialize_bare(root, argc == 4 ? argv[3] : "main");
+        return 0;
+      }
+      if (command == "branch" && argc == 4) {
+        minigit::create_branch(minigit::Repository::open(root), argv[3]);
+        return 0;
+      }
+#ifndef _WIN32
+      if (argc == 4 && (command == "checkout" || command == "merge")) {
         const auto repo = minigit::Repository::open(root);
-        if (command == "branch") minigit::create_branch(repo, argv[3]);
-        else if (command == "checkout") minigit::checkout(repo, argv[3]);
+        if (command == "checkout") minigit::checkout(repo, argv[3]);
         else {
           const auto conflicts = minigit::merge(repo, argv[3], true);
           for (const auto &path : conflicts) std::cerr << "Conflict: " << path << '\n';
@@ -79,6 +87,7 @@ int main(int argc, char **argv) {
         }
         return 0;
       }
+#endif
       if (command == "add" && argc >= 4) {
         minigit::stage(minigit::Repository::open(root),
                        std::vector<std::string>(argv + 3, argv + argc));
@@ -95,7 +104,6 @@ int main(int argc, char **argv) {
         return 0;
       }
     }
-#endif
     if (argc < 3 || argc > 4 ||
         !(std::string_view(argv[1]) == "ls-tree" ||
           std::string_view(argv[1]) == "log" ||
@@ -107,9 +115,10 @@ int main(int argc, char **argv) {
                    "REPO | minigit show REPO FILE\n"
                    "minigit status REPO | minigit log REPO [REF] | minigit "
                    "diff REPO\nListings emit NUL-delimited records.\n";
-#ifndef _WIN32
       std::cerr << "minigit init REPO [sha256|sha1] | minigit add REPO PATH... "
-                   "| minigit commit REPO MESSAGE\nminigit branch|checkout|merge REPO NAME\n";
+                   "| minigit commit REPO MESSAGE\nminigit init-bare REPO [BRANCH] | minigit branch REPO NAME\n";
+#ifndef _WIN32
+      std::cerr << "minigit checkout|merge REPO NAME\n";
 #endif
       return 2;
     }

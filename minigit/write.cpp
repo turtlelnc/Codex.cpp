@@ -1,99 +1,21 @@
 #include "write.h"
-#ifndef _WIN32
+#include "metadata_io.h"
 #include "pack.h"
 #include "untracked.h"
 #include <algorithm>
-#include <cerrno>
 #include <charconv>
 #include <ctime>
-#include <fcntl.h>
 #include <memory>
 #include <set>
-#include <sys/stat.h>
-#include <unistd.h>
+
 #include <zlib.h>
 
 namespace minigit {
 namespace {
 namespace fs = std::filesystem;
 
-// Pin each metadata directory so a linked parent cannot redirect a write.
-class Directory {
-public:
-  int fd;
-  explicit Directory(const fs::path &root)
-      : fd(open(root.c_str(),
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {
-    if (fd < 0)
-      throw Error("Cannot open directory");
-  }
-  Directory(const Directory &base, const std::string &name, bool create = false)
-      : fd(-1) {
-    if (name.empty() || name == "." || name == ".." ||
-        name.find('/') != name.npos)
-      throw Error("Invalid directory component");
-    if (create && mkdirat(base.fd, name.c_str(), 0777) < 0 && errno != EEXIST)
-      throw Error("Cannot create directory");
-    fd = openat(base.fd, name.c_str(),
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0)
-      throw Error("Cannot open metadata directory");
-  }
-  Directory(const Directory &) = delete;
-  ~Directory() { close(fd); }
-};
-
-class Lock {
-  const Directory &dir;
-  std::string target, lock;
-  int fd;
-
-public:
-  Lock(const Directory &parent, std::string name)
-      : dir(parent), target(std::move(name)), lock(target + ".lock"),
-        fd(openat(dir.fd, lock.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
-                  0666)) {
-    if (fd < 0)
-      throw Error("Cannot acquire " + lock);
-  }
-  Lock(const Lock &) = delete;
-  ~Lock() {
-    if (fd >= 0)
-      close(fd);
-    if (!lock.empty())
-      unlinkat(dir.fd, lock.c_str(), 0);
-  }
-  void prepare(std::string_view data) {
-    while (!data.empty()) {
-      const auto n = write(fd, data.data(), data.size());
-      if (n < 0 && errno == EINTR)
-        continue;
-      if (n <= 0)
-        throw Error("Cannot write " + target);
-      data.remove_prefix(n);
-    }
-    if (fsync(fd) < 0)
-      throw Error("Cannot flush " + target);
-    const int result = close(fd);
-    fd = -1;
-    if (result < 0)
-      throw Error("Cannot close " + target);
-  }
-  void install(bool replace = true) {
-    if (!replace) {
-      if (linkat(dir.fd, lock.c_str(), dir.fd, target.c_str(), 0) < 0)
-        throw Error("Cannot create " + target);
-    } else {
-      if (renameat(dir.fd, lock.c_str(), dir.fd, target.c_str()) < 0)
-        throw Error("Cannot replace " + target);
-      lock.clear();
-    }
-  }
-  void publish(std::string_view data, bool replace = true) {
-    prepare(data);
-    install(replace);
-  }
-};
+using metadata_io::Directory;
+using metadata_io::Lock;
 
 void check_repo(const Repository &repo) {
   if (!repo.work_tree() || (!repo.is_hosted() && repo.git_dir() != *repo.work_tree() / ".git") ||
@@ -225,7 +147,11 @@ void initialize(const fs::path &root, std::string_view format) {
   if (format != "sha1" && format != "sha256")
     throw Error("Expected sha1 or sha256");
   Directory base(root);
+#ifdef _WIN32
+  if (!CreateDirectoryW((base.path / ".git").c_str(), nullptr))
+#else
   if (mkdirat(base.fd, ".git", 0777) < 0)
+#endif
     throw Error("Cannot create new .git directory");
   Directory git(base, ".git"), objects(git, "objects", true),
       refs(git, "refs", true), heads(refs, "heads", true),
@@ -246,17 +172,18 @@ void stage(const Repository &repo, const std::vector<std::string> &paths) {
   for (const auto &path : paths) {
     if (path.empty() || path.back() == '/' || path.find('\0') != path.npos)
       throw Error("Invalid stage path");
-    auto current = read_worktree_entry(repo, path, 0100644,
+    const auto prior = entries.find(path);
+    auto current = read_worktree_entry(repo, path, prior == entries.end() ? 0100644 : prior->second.mode,
                                        object_storage::max_object, true);
     for (auto slash = path.find('/'); slash != path.npos;
          slash = path.find('/', slash + 1)) {
-      auto parent = *repo.work_tree() / path.substr(0, slash);
+      auto parent = *repo.work_tree() / fs::u8path(path.substr(0, slash));
       if (fs::is_symlink(fs::symlink_status(parent)) ||
           fs::exists(fs::symlink_status(parent / ".git")))
         throw Error("Linked or nested repository path");
     }
     if (!current) {
-      if (fs::exists(fs::symlink_status(*repo.work_tree() / path)) ||
+      if (fs::exists(fs::symlink_status(*repo.work_tree() / fs::u8path(path))) ||
           !entries.erase(path))
         throw Error("Expected a file or tracked deletion");
       continue;
@@ -361,6 +288,7 @@ struct ReferenceLock {
   }
 };
 
+#ifndef _WIN32
 Files target_files(const Repository &repo, const std::string &commit_id) {
   auto root = commit_tree(repo, commit_id);
   if (!root)
@@ -604,6 +532,7 @@ bool ancestor(const Repository &repo, const std::string &wanted, const std::stri
   return false;
 }
 
+#endif
 } // namespace
 
 void create_branch(const Repository &repo, const std::string &branch) {
@@ -625,6 +554,7 @@ void create_branch(const Repository &repo, const std::string &branch) {
   update.lock->publish(*current.object_id + "\n", false);
 }
 
+#ifndef _WIN32
 void checkout(const Repository &repo, const std::string &branch) {
   check_repo(repo);
   const auto ref = branch_ref(branch);
@@ -723,5 +653,5 @@ std::string write_object(const Repository &repo, const std::string &type, const 
     throw Error("Invalid object type");
   return store(repo, type, data);
 }
-} // namespace minigit
 #endif
+} // namespace minigit
