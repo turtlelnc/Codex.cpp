@@ -102,7 +102,27 @@ static void install(const fs::path& target,bool rollback,const std::string& expe
   const auto backup=target.parent_path()/(target.filename().u8string()+".backup-"+random_id("update"));require(native_web::digest(creator_read(target.parent_path(),target.filename().u8string(),portable::limit))==old_hash,"Executable changed during update");
 native_web::atomic_save(root/"recovery.json",plugin_object({{"target",plugin_string(target.u8string())},{"backup",plugin_string(backup.filename().u8string())},{"backup_sha256",plugin_string(old_hash)},{"installed_sha256",plugin_string(hash)},{"status",plugin_string("prepared")}}));
 #if defined(_WIN32)
-  if(!ReplaceFileW(target.c_str(),replacement.c_str(),backup.c_str(),REPLACEFILE_IGNORE_MERGE_ERRORS,nullptr,nullptr)){if(!fs::exists(target)&&fs::exists(backup))MoveFileExW(backup.c_str(),target.c_str(),0);throw std::runtime_error("Cannot replace executable; old version retained or restored");}
+  // Windows may briefly retain an image or scanner handle after the process
+  // exits. Never replay a partial replacement or install changed bytes.
+  for (unsigned attempt = 0; ; ++attempt) {
+    if (ReplaceFileW(target.c_str(), replacement.c_str(), backup.c_str(),
+                     REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr))
+      break;
+    const DWORD code = GetLastError();
+    const bool busy = code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION ||
+                      code == ERROR_ACCESS_DENIED || code == ERROR_UNABLE_TO_REMOVE_REPLACED;
+    if (!busy || attempt >= 8 || fs::exists(backup) || !fs::exists(target) || !fs::exists(replacement)) {
+      if (!fs::exists(target) && fs::exists(backup))
+        MoveFileExW(backup.c_str(), target.c_str(), 0);
+      throw std::runtime_error("Cannot replace executable (Windows error " + std::to_string(code) +
+                               "); inspect the recovery receipt");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50u << (attempt < 4 ? attempt : 4)));
+    require(!fs::exists(backup) &&
+                creator_read(target.parent_path(), target.filename().u8string(), portable::limit) == previous &&
+                creator_read(stage.path, replacement.filename().u8string(), portable::limit) == bytes,
+            "Executable changed while waiting for Windows file handles");
+  }
 #else
   portable::save_new(backup,previous);fs::permissions(backup,permissions,fs::perm_options::replace);fs::rename(replacement,target);
 #endif
