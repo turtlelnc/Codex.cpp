@@ -14,7 +14,7 @@ namespace {
 // Propagate tip membership towards roots. Every parent of a common
 // ancestor is redundant. Multiple remaining bases require recursive merge.
 std::vector<std::string> merge_bases(const Repository &repo, const std::string &ours,
-                       const std::string &theirs) {
+                       const std::string &theirs, size_t &budget) {
   struct Node {
     unsigned seen = 0;
     bool redundant = false;
@@ -23,7 +23,6 @@ std::vector<std::string> merge_bases(const Repository &repo, const std::string &
   const auto boundary = read_shallow(repo);
   std::map<std::string, Node> graph;
   std::vector<std::pair<std::string, unsigned>> queue{{ours, 1}, {theirs, 2}};
-  size_t budget = 128 * 1024 * 1024;
   while (!queue.empty()) {
     auto [id, side] = queue.back();
     queue.pop_back();
@@ -342,6 +341,28 @@ std::vector<std::string> merge_files(const Repository &repo, Files &merged, File
   }
   return conflicts;
 }
+
+// Build a virtual ancestor in memory, without publishing synthetic commits.
+// History and diff budgets are shared across all levels of the criss-cross.
+std::vector<std::string> virtual_base(const Repository &repo,
+                                      const std::vector<std::string> &bases,
+                                      Files &result, size_t &history_budget,
+                                      size_t &edit_budget, unsigned depth = 0) {
+  if (bases.size() == 1) {
+    result = commit_files(repo, bases.front());
+    return {};
+  }
+  if (bases.size() != 2 || depth >= 8)
+    throw Error("Unsupported virtual merge base complexity");
+  auto ancestors = merge_bases(repo, bases[0], bases[1], history_budget);
+  Files base;
+  auto conflicts = virtual_base(repo, ancestors, base, history_budget, edit_budget, depth + 1);
+  if (!conflicts.empty())
+    return conflicts;
+  result = commit_files(repo, bases[0]);
+  auto other = commit_files(repo, bases[1]);
+  return merge_files(repo, result, other, base, edit_budget);
+}
 } // namespace
 
 std::vector<std::string> merge(const Repository &repo,
@@ -354,7 +375,8 @@ std::vector<std::string> merge(const Repository &repo,
   if (log.empty())
     throw Error("Missing merge target");
   const auto theirs = log.front().id;
-  const auto bases = merge_bases(repo, ours, theirs);
+  size_t history_budget = 128 * 1024 * 1024;
+  const auto bases = merge_bases(repo, ours, theirs, history_budget);
   const auto &common = bases.front();
   if (common == theirs)
     return {};
@@ -362,27 +384,36 @@ std::vector<std::string> merge(const Repository &repo,
     fast_forward(repo, theirs);
     return {};
   }
-  const auto left_files = commit_files(repo, ours);
-  const auto right_files = commit_files(repo, theirs);
-  Files merged;
+  auto merged = commit_files(repo, ours);
+  auto other = commit_files(repo, theirs);
   size_t edit_budget = 16000000;
-  // Independent bases are safe when each produces the same clean merge tree.
-  // A disagreement needs a recursive virtual base; keep the current state intact.
-  for (const auto &id : bases) {
-    auto candidate = left_files;
-    auto other = right_files;
-    auto base = commit_files(repo, id);
-    const auto conflicts = merge_files(repo, candidate, other, base, edit_budget);
+  if (bases.size() <= 2) {
+    Files base;
+    auto conflicts = virtual_base(repo, bases, base, history_budget, edit_budget);
     if (!conflicts.empty())
       return conflicts;
-    if (id == common)
-      merged = std::move(candidate);
-    else if (candidate.size() != merged.size() ||
-             !std::equal(candidate.begin(), candidate.end(), merged.begin(),
-                         [](const auto &a, const auto &b) {
-                           return a.first == b.first && same(&a.second, &b.second);
-                         }))
-      throw Error("Independent merge bases produce different trees");
+    conflicts = merge_files(repo, merged, other, base, edit_budget);
+    if (!conflicts.empty())
+      return conflicts;
+  } else {
+    // Larger sets still require unanimous clean results.
+    const auto left_files = std::move(merged);
+    for (const auto &id : bases) {
+      auto candidate = left_files;
+      auto right = other;
+      auto base = commit_files(repo, id);
+      const auto conflicts = merge_files(repo, candidate, right, base, edit_budget);
+      if (!conflicts.empty())
+        return conflicts;
+      if (id == common)
+        merged = std::move(candidate);
+      else if (candidate.size() != merged.size() ||
+               !std::equal(candidate.begin(), candidate.end(), merged.begin(),
+                           [](const auto &a, const auto &b) {
+                             return a.first == b.first && same(&a.second, &b.second);
+                           }))
+        throw Error("Independent merge bases produce different trees");
+    }
   }
   const auto root = write_tree(repo, merged);
   const auto identity = "Codex.cpp <codex@localhost> " +

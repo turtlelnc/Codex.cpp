@@ -119,17 +119,63 @@ def independent_bases(repo):
     tree = git(repo, "rev-parse", "HEAD^{tree}")
     reverse = git(repo, "commit-tree", tree, "-p", second, "-p", first, "-m", "reverse merge")
     git(repo, "branch", "-f", "other", reverse)
-    write(repo, "left", "ours\n")
+    # Each side edits a file absent from one of the two best ancestors.
+    # Using either ancestor alone would report a spurious add/add conflict.
+    write(repo, "first", "ours\n")
     ours = commit(repo)
     git(repo, "checkout", "-q", "other")
-    write(repo, "right", "theirs\n")
+    write(repo, "second", "theirs\n")
     theirs = commit(repo)
     git(repo, "checkout", "-q", "main")
     assert set(git(repo, "merge-base", "--all", "HEAD", "other").splitlines()) == {first, second}
+    git(repo, "merge", "-q", "--no-commit", "--no-ff", "other")
+    expected = git(repo, "write-tree")
+    git(repo, "merge", "--abort")
     merge(repo, "other")
-    assert (repo / "left").read_bytes() == b"ours\n"
-    assert (repo / "right").read_bytes() == b"theirs\n"
+    assert git(repo, "rev-parse", "HEAD^{tree}") == expected
+    assert (repo / "first").read_bytes() == b"ours\n"
+    assert (repo / "second").read_bytes() == b"theirs\n"
     check_parents(repo, ours, theirs)
+
+    # Cross the two new tips again to require two virtual ancestor levels.
+    reverse = git(repo, "commit-tree", expected, "-p", theirs, "-p", ours, "-m", "second reverse")
+    git(repo, "branch", "-f", "other", reverse)
+    write(repo, "second", "next left\n")
+    left = commit(repo)
+    git(repo, "checkout", "-q", "other")
+    write(repo, "first", "next right\n")
+    right = commit(repo)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-commit", "--no-ff", "other")
+    expected = git(repo, "write-tree")
+    git(repo, "merge", "--abort")
+    merge(repo, "other")
+    assert git(repo, "rev-parse", "HEAD^{tree}") == expected
+    check_parents(repo, left, right)
+
+
+def conflicting_bases(repo):
+    init(repo)
+    write(repo, "file", "initial\n")
+    commit(repo)
+    git(repo, "branch", "other")
+    write(repo, "file", "ours\n")
+    first = commit(repo)
+    git(repo, "checkout", "-q", "other")
+    write(repo, "file", "theirs\n")
+    second = commit(repo)
+    # Both historical merges resolved the same conflict differently.
+    def resolved(a, b):
+        return git(repo, "commit-tree", a + "^{tree}", "-p", a, "-p", b, "-m", "resolution")
+    ours = resolved(first, second)
+    git(repo, "reset", "-q", "--hard", resolved(second, first))
+    git(repo, "branch", "-f", "main", ours)
+    git(repo, "checkout", "-q", "main")
+    index = (repo / ".git/index").read_bytes()
+    assert "file" in merge(repo, "other", status=1).stderr
+    assert git(repo, "rev-parse", "HEAD") == ours
+    assert (repo / ".git/index").read_bytes() == index
+    assert (repo / "file").read_bytes() == b"ours\n"
 
 
 def detect_conflicts(repo, renames):
@@ -227,6 +273,7 @@ with tempfile.TemporaryDirectory() as directory:
     rename_and_edit(root / "rename-edit")
     modified_rename(root / "modified-rename")
     modified_rename(root / "ambiguous-rename", ambiguous=True)
+    conflicting_bases(root / "conflicting-bases")
     independent_bases(root / "independent-bases")
     detect_conflicts(root / "overlap", False)
     detect_conflicts(root / "rename-rename", True)
