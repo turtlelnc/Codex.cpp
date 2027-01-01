@@ -289,7 +289,7 @@ struct ReferenceLock {
   }
 };
 
-Files target_files(const Repository &repo, const std::string &commit_id) {
+Files target_files(const Repository &repo, const std::string &commit_id, bool initial = false) {
   auto root = commit_tree(repo, commit_id);
   if (!root)
     throw Error("Missing target commit");
@@ -313,7 +313,7 @@ Files target_files(const Repository &repo, const std::string &commit_id) {
       if (entry.mode == 0040000)
         self(self, entry.object_id, path + "/", depth + 1);
       else {
-        if (entry.mode != 0100644 && entry.mode != 0100755)
+        if (entry.mode != 0100644 && entry.mode != 0100755 && !(initial && entry.mode == 0160000))
           throw Error("Target contains a linked or unsupported file");
         IndexEntry value{};
         value.path = path;
@@ -427,6 +427,14 @@ public:
     } else if (old || errno != ENOENT) {
       throw Error("Worktree path changed");
     }
+    if (next && next->mode == 0160000) {
+      created.emplace_back(std::move(folder), leaf);
+      if (mkdirat(created.back().first->fd, leaf.c_str(), 0755) != 0) {
+        created.pop_back();
+        throw Error("Cannot create empty submodule directory");
+      }
+      return;
+    }
     const auto key = std::to_string(changes.size());
     changes.push_back({std::move(folder), leaf, old ? key + ".old" : "", next ? key + ".new" : ""});
     if (next) {
@@ -485,7 +493,10 @@ void switch_tree(const Repository &repo, const Directory &git, Lock &index, Lock
     if (!current)
       missing.insert(path);
   }
-  auto after = target_files(repo, target);
+  // An initial checkout may create empty submodule directories. Never
+  // replace existing module worktrees or resolve URLs from .gitmodules.
+  const bool initial = hard && before.empty() && !repo.is_hosted() && !repo.head().object_id;
+  auto after = target_files(repo, target, initial);
   index.prepare(encode(after, repo.object_id_hex_size() / 2));
   ref.prepare(ref_value);
   WorktreeUpdate update(git, repo);

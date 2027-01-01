@@ -80,7 +80,7 @@ url=https://github.com/octocat/Hello-World.git
 
 For CMake use `cmake -S minigit -B build/minigit -DMINIGIT_HTTP=ON`. Run `make -C minigit HTTP=1 interop` to verify both object formats against a local Git CGI server. The reference Git client is used only in tests.
 
-- `clone URL DEST [BRANCH] [--depth N]` requires a new destination. It checks out a single branch, records its origin and upstream, and uses the remote's SHA-1 or SHA-256 object format. The destination appears after checkout succeeds. Empty remotes and trees containing symlinks or submodules are unsupported.
+- `clone URL DEST [BRANCH] [--depth N]` requires a new destination. It checks out a single branch, records its origin and upstream, and uses the remote's SHA-1 or SHA-256 object format. The destination appears after checkout succeeds. Empty remotes and trees containing symlinks are unsupported.
 - `fetch REPO URL [BRANCH] [--unshallow]` negotiates a non-thin pack using the previous verified MiniGit fetch tip for the same URL and branch. Other sources and full history restoration use a fresh download. Without a branch, clone and fetch use the remote HEAD. Fetch verifies the pack and reachable history before replacing `FETCH_HEAD`. It leaves the index, worktree and local branches unchanged. Use `merge REPO FETCH_HEAD` separately. The clone-time tracking ref is not refreshed by an explicit URL fetch.
 - `push REPO URL BRANCH` publishes a same-named local branch. Creation and fast-forward updates are supported. The request includes the advertised old ID and requires server confirmation. If a connection breaks during push, verify the remote ref before retrying.
 
@@ -91,3 +91,7 @@ The client uses the Git v0 smart HTTP protocol, with in-memory limits of 256 MiB
 Use a positive clone depth to limit history. Ordinary fetches preserve the shallow boundary. To restore history, fetch the same branch with `--unshallow` before pushing or using hosted local fetch. MiniGit checks that all previous boundaries have complete history before removing the shallow file. HTTP discovery and downloads retry once on a truncated, empty or interrupted response. Retries restart the request from the beginning. Push POSTs are never automatically replayed by MiniGit.
 
 On POSIX the same build enables `ssh://[user@]host[:port]/absolute/path.git` via OpenSSH on PATH. Use trusted known_hosts entries and noninteractive keys or an SSH agent. The client disables SSH config files and forwarding, requires strict host key checks and rejects `--auth`, encoded paths and shell syntax. The SSH interoperability test substitutes a local executable for OpenSSH and runs standard Git server processes.
+
+Initial non-recursive clones preserve submodule commit IDs in the index and create empty directories. They do not contact submodule URLs. MiniGit still refuses worktree updates involving existing submodule indexes and does not initialize submodules or check out symbolic links.
+
+On Linux with OpenSSH server installed, run `sh minigit/openssh_interop.sh build/minigit/minigit` as a regular user. The test uses ephemeral keys and a loopback-only server, verifies rejection of an unknown host, then tests authenticated clone, push and fetch. It leaves the user's SSH configuration and trust store unchanged.

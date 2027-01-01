@@ -134,6 +134,17 @@ def roundtrip(server, fmt):
     assert (seed / ".git/FETCH_HEAD").read_bytes() == before
     mini("fetch", seed, url, "topic/test", "--auth", fails=True)
     mini("fetch", seed, "file:///tmp/repo", fails=True)
+    server.damage = False
+    module_id = git(seed, "rev-parse", "HEAD").decode()
+    git(seed, "update-index", "--add", "--cacheinfo", "160000", module_id, "deps/module")
+    git(seed, "commit", "-qm", "gitlink")
+    git(seed, "push", "-q", remote, "HEAD:refs/heads/modules")
+    modules = server.root / ("modules-" + fmt)
+    mini("clone", url, modules, "modules", "--depth", "1")
+    assert list((modules / "deps/module").iterdir()) == []
+    assert git(modules, "ls-files", "-s") == git(seed, "ls-files", "-s")
+    assert git(modules, "status", "--porcelain") == b""
+    git(modules, "fsck", "--strict")
     print("PASS", fmt, "HTTP clone, fetch, fast-forward push, corruption and stale tip rejection")
 
 
