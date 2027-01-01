@@ -4,10 +4,16 @@
 #include <algorithm>
 #include <utility>
 
-#ifndef _WIN32
-#include <cerrno>
 #include <charconv>
 #include <chrono>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <thread>
+#else
+#include <cerrno>
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
@@ -19,7 +25,6 @@ extern char **environ;
 #endif
 
 namespace minigit {
-#ifndef _WIN32
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr auto timeout = std::chrono::seconds(120);
@@ -43,8 +48,9 @@ Destination destination(std::string_view url) {
   if (end == url.npos) throw Error("Missing Git SSH path");
   const auto authority = url.substr(0, end);
   const auto at = authority.find('@');
-  if (at == authority.npos || !token(authority.substr(0, at), "_.-")) throw Error("Invalid Git SSH user");
-  auto host = authority.substr(at + 1);
+  if (at != authority.npos && !token(authority.substr(0, at), "_.-")) throw Error("Invalid Git SSH user");
+  const auto host_start = at == authority.npos ? 0 : at + 1;
+  auto host = authority.substr(host_start);
   Destination result;
   const auto colon = host.find(':');
   if (colon != host.npos) {
@@ -57,7 +63,7 @@ Destination destination(std::string_view url) {
     host = host.substr(0, colon);
   }
   if (!token(host, ".-")) throw Error("Invalid Git SSH host");
-  result.user_host = std::string(authority.substr(0, at + 1)) + std::string(host);
+  result.user_host = std::string(authority.substr(0, host_start)) + std::string(host);
   result.path = url.substr(end);
   auto path = url.substr(end + 1);
   while (true) {
@@ -72,20 +78,38 @@ Destination destination(std::string_view url) {
   return result;
 }
 
+#ifndef _WIN32
 struct Fd {
   int value = -1;
   ~Fd() { if (value >= 0) ::close(value); }
 };
 
+#else
+struct Handle {
+  HANDLE value = nullptr;
+  Handle() = default;
+  Handle(const Handle &) = delete;
+  void close() {
+    if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
+    value = nullptr;
+  }
+  ~Handle() { close(); }
+};
+#endif
 } // namespace
 
 struct Ssh::Session {
+#ifndef _WIN32
   Fd stream;
   pid_t pid = -1;
+#endif
   bool advertised = false, completed = false;
   std::string trailing;
   const Clock::time_point deadline = Clock::now() + timeout;
 
+#ifdef _WIN32
+#include "windows_ssh.inc"
+#else
   Session(const Destination &target, const std::string &service) {
     int sockets[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0) throw Error("Cannot create Git SSH stream");
@@ -155,6 +179,11 @@ struct Ssh::Session {
     return true;
   }
 
+  bool read_advertisement(std::string &result) {
+    wait(POLLIN);
+    return receive(result, advertisement_limit);
+  }
+#endif
   std::string advertise(const std::string &service) {
     std::string result;
     std::size_t position = 0;
@@ -176,8 +205,7 @@ struct Ssh::Session {
           continue;
         }
       }
-      wait(POLLIN);
-      if (!receive(result, advertisement_limit)) throw Error("Git SSH service returned no complete advertisement");
+      if (!read_advertisement(result)) throw Error("Git SSH service returned no complete advertisement");
     }
     advertised = true;
     return (service == "git-upload-pack" ? "001e# service=git-upload-pack\n0000" :
@@ -187,6 +215,9 @@ struct Ssh::Session {
   std::string exchange(std::string_view body) {
     if (body.size() > transfer_limit) throw Error("Git SSH request exceeds its limit");
     std::string out = std::move(trailing);
+#ifdef _WIN32
+    exchange_windows(body, out);
+#else
     bool write_closed = false;
     while (true) {
       if (body.empty() && !write_closed) {
@@ -219,25 +250,17 @@ struct Ssh::Session {
     completed = true;
     if (!body.empty() || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
       throw Error("Git SSH service failed");
+#endif
     return out;
   }
 };
-#else
-struct Ssh::Session {};
-#endif
 
 Ssh::Ssh(std::string address, bool push)
     : url(std::move(address)), service(push ? "git-receive-pack" : "git-upload-pack") {
-#ifndef _WIN32
   session_ = std::make_unique<Session>(destination(url), service);
-#else
-  (void)url;
-  throw Error("Git SSH transport is unavailable on Windows");
-#endif
 }
 Ssh::~Ssh() = default;
 std::string Ssh::request(const std::string *body) const {
-#ifndef _WIN32
   if (!session_ || session_->completed || session_->advertised != (body != nullptr))
     throw Error("Invalid Git SSH request sequence");
   try {
@@ -246,9 +269,5 @@ std::string Ssh::request(const std::string *body) const {
     session_.reset();
     throw;
   }
-#else
-  (void)body;
-  throw Error("Git SSH transport is unavailable on Windows");
-#endif
 }
 } // namespace minigit

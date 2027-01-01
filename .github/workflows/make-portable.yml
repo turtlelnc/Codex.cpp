@@ -47,6 +47,11 @@ jobs:
       - name: Build Windows MiniGit
         shell: msys2 {0}
         run: make -C minigit -j2 LDFLAGS=-static
+      - name: Build network MiniGit and check Windows OpenSSH startup
+        shell: msys2 {0}
+        run: |
+          make -C minigit HTTP=1 -j2
+          python minigit/ssh_startup.py build-native/minigit-http/minigit.exe
       - name: Verify Windows metadata writes against Git
         shell: pwsh
         run: python minigit/write_interop.py build-native/minigit/minigit.exe

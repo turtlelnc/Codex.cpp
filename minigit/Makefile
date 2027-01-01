@@ -14,10 +14,8 @@ packages := zlib
 cli := $(out)/main.o
 ifeq ($(HTTP),1)
 cli += $(out)/remote.o $(out)/transfer_pack.o
-ifneq ($(OS),Windows_NT)
 cli += $(out)/ssh.o
 CPPFLAGS += -DMINIGIT_SSH=1
-endif
 packages += libcurl
 CPPFLAGS += -DMINIGIT_HTTP=1
 endif

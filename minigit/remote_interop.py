@@ -145,6 +145,26 @@ def roundtrip(server, fmt):
     assert git(modules, "ls-files", "-s") == git(seed, "ls-files", "-s")
     assert git(modules, "status", "--porcelain") == b""
     git(modules, "fsck", "--strict")
+    if os.name == "posix":
+        git(seed, "reset", "--hard", "HEAD^")
+        (seed / "dir").mkdir()
+        link = seed / "dir/alias"
+        link.symlink_to("../binary")
+        git(seed, "add", "dir/alias")
+        git(seed, "commit", "-qm", "safe relative link")
+        git(seed, "push", "-q", remote, "HEAD:refs/heads/links")
+        linked = server.root / ("links-" + fmt)
+        mini("clone", url, linked, "links")
+        assert os.readlink(linked / "dir/alias") == "../binary"
+        assert git(linked, "status", "--porcelain") == b""
+        for target in ("../../outside", "/etc/hosts", "../.git/config", "alias", "missing"):
+            link.unlink()
+            link.symlink_to(target)
+            git(seed, "commit", "-qam", "unsupported link")
+            git(seed, "push", "-q", remote, "HEAD:refs/heads/links")
+            rejected = server.root / ("rejected-" + fmt)
+            mini("clone", url, rejected, "links", fails=True)
+            assert not rejected.exists() and not Path(str(rejected) + ".minigit-clone").exists()
     print("PASS", fmt, "HTTP clone, fetch, fast-forward push, corruption and stale tip rejection")
 
 
