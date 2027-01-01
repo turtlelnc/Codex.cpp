@@ -141,6 +141,10 @@ struct HostedService : Service {
   GitResult git(const std::string &user, const std::string &id, bool personal, std::vector<std::string> tail,
                 bool allow_failure = false, const std::vector<fs::path> &reads = {}) {
     auto application = app(user, id, personal);
+    // The sandbox scans the entire worktree even for ref queries. Keep it
+    // from seeing a checkout between link installation and scratch cleanup.
+    // Resolve app() before locking and never acquire the service mutex inside.
+    std::lock_guard<std::mutex> git_lock(application->hosted_git_mutex);
     auto repo = repository(user, id, personal);
     std::vector<std::string> args = {binary.u8string(), "--native-git-command", repo.u8string(),
                                      application->workspace.root.u8string()};
@@ -197,7 +201,9 @@ struct HostedService : Service {
     refresh_metadata(user, id, personal);
   }
   void refresh_metadata(const std::string &user, const std::string &id, bool personal) {
-    auto root = app(user, id, personal)->workspace.root;
+    auto application = app(user, id, personal);
+    std::lock_guard<std::mutex> git_lock(application->hosted_git_mutex);
+    auto root = application->workspace.root;
     auto repo = repository(user, id, personal);
     auto dot = root / ".git";
     std::error_code ec;
