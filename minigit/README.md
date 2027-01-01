@@ -22,7 +22,7 @@ The CLI takes a repository root or Git directory. Listings are binary, matching 
 ## Working tree and history
 
 - `status` prints decimal flags from `status.h`, a tab, and the path, terminated by NUL. It compares HEAD, the index and the worktree without rename detection. Untracked scanning reads local `.git/info/exclude` and per-directory `.gitignore` files. Global exclusions, filters and all platform-specific Git pattern options are not supported. Submodule status uses the nested HEAD only.
-- `log` prints up to 100 NUL-terminated ID and summary pairs separated by a tab. Use full IDs, branch or tag names, and common parent selectors such as `HEAD^2`. Abbreviated IDs, reflogs and shallow history boundaries are unsupported.
+- `log` prints up to 100 NUL-terminated ID and summary pairs separated by a tab. Use full IDs, branch or tag names, and common parent selectors such as `HEAD^2`. Traversal respects shallow boundaries. Abbreviated IDs and reflogs are unsupported.
 - `diff` compares HEAD with the final contents of tracked regular files. It rejects linked and unmerged entries, detects binary data by content and does not run custom drivers. The CLI refuses truncated patches. Agent responses report truncation at the 80,000-byte output limit or when internal processing limits are reached.
 
 ## Experimental local writes
@@ -47,7 +47,7 @@ GIT_AUTHOR_NAME=Example GIT_AUTHOR_EMAIL=example@example.org "$mini" commit "$re
 
 `commit` uses the staged blobs and the supplied author identity for both author and committer. It supports an unborn or attached local branch with at most one parent. It does not run hooks, sign commits or update reflogs. Only use these commands in ordinary local worktrees where those features are unnecessary.
 
-`branch REPO NAME` creates a local branch at HEAD. `checkout REPO NAME` switches a clean tracked worktree and refuses untracked collisions. `merge REPO NAME` fast-forwards when possible. Agent and hosted merges preserve two parents. Three-way merges require one merge base. Overlapping text edits, competing binary changes and delete/modify conflicts return paths without publishing the merge. MiniGit aligns exact, unambiguous file renames with edits on the opposite side. It combines disjoint text edits with a bounded line comparison. Text inputs over 2 MiB or beyond the comparison budget can produce conservative conflicts. Modified renames, linked trees, file/directory transitions and checkout across multiple worktree mounts are unsupported. Windows rejects reparse points and names containing a tilde during checkout.
+`branch REPO NAME` creates a local branch at HEAD. `checkout REPO NAME` switches a clean tracked worktree and refuses untracked collisions. `merge REPO NAME` fast-forwards when possible. Agent and hosted merges preserve two parents. With up to eight independent bases, every base must produce the same clean tree. Recursive virtual merge bases are unsupported. Overlapping text edits, competing binary changes and delete/modify conflicts return paths without publishing the merge. MiniGit aligns unambiguous file renames (exact matches or modified text with at least 60% matching whole-line bytes) with edits on the opposite side. It combines disjoint text edits with a bounded line comparison. Text inputs over 2 MiB or beyond the comparison budget can produce conservative conflicts. Linked trees, file/directory transitions and checkout across multiple worktree mounts are unsupported. Windows rejects reparse points and names containing a tilde during checkout.
 
 The writer locks the index and publishes it by rename. Commit creation locks the index, HEAD and branch before publishing a loose ref. Failure may leave unreachable objects, or a partially initialized directory during init. This does not provide crash recovery or a sandbox against concurrent filesystem changes.
 
@@ -65,7 +65,7 @@ The library supports Git's files ref backend, full worktree indexes (versions 2â
 
 Only open metadata you are authorized to read. A `.git` file or `commondir` can point outside the worktree. The reader rejects symlinks in loose ref paths and does not provide a filesystem sandbox. Metadata reads do not acquire Git locks or establish a snapshot. Concurrent changes can become visible between reads.
 
-## Smart HTTP
+## Smart HTTP and SSH
 
 Build the optional standalone client with libcurl development files installed. The default offline build remains network-free.
 
@@ -80,10 +80,14 @@ url=https://github.com/octocat/Hello-World.git
 
 For CMake use `cmake -S minigit -B build/minigit -DMINIGIT_HTTP=ON`. Run `make -C minigit HTTP=1 interop` to verify both object formats against a local Git CGI server. The reference Git client is used only in tests.
 
-- `clone URL DEST [BRANCH]` requires a new destination. It checks out a single branch, records its origin and upstream, and uses the remote's SHA-1 or SHA-256 object format. The destination appears after checkout succeeds. Empty remotes and trees containing symlinks or submodules are unsupported.
-- `fetch REPO URL [BRANCH]` downloads a complete non-thin pack for the requested branch. Without a branch, clone and fetch use the remote HEAD. Fetch verifies the pack and reachable history before replacing `FETCH_HEAD`. It leaves the index, worktree and local branches unchanged. Use `merge REPO FETCH_HEAD` separately. The clone-time tracking ref is not refreshed by an explicit URL fetch.
+- `clone URL DEST [BRANCH] [--depth N]` requires a new destination. It checks out a single branch, records its origin and upstream, and uses the remote's SHA-1 or SHA-256 object format. The destination appears after checkout succeeds. Empty remotes and trees containing symlinks or submodules are unsupported.
+- `fetch REPO URL [BRANCH] [--unshallow]` negotiates a non-thin pack using the previous verified MiniGit fetch tip for the same URL and branch. Other sources and full history restoration use a fresh download. Without a branch, clone and fetch use the remote HEAD. Fetch verifies the pack and reachable history before replacing `FETCH_HEAD`. It leaves the index, worktree and local branches unchanged. Use `merge REPO FETCH_HEAD` separately. The clone-time tracking ref is not refreshed by an explicit URL fetch.
 - `push REPO URL BRANCH` publishes a same-named local branch. Creation and fast-forward updates are supported. The request includes the advertised old ID and requires server confirmation. If a connection breaks during push, verify the remote ref before retrying.
 
 For HTTPS Basic authentication supply `MINIGIT_HTTP_USER` and `MINIGIT_HTTP_TOKEN` through a trusted environment and append `--auth` to the command. Credentials are sent only with this flag. Never put secrets in the URL. Redirects and URL credentials are rejected. Plain HTTP is restricted to unauthenticated `127.0.0.1:PORT` test servers.
 
-The client uses the Git v0 smart HTTP protocol, with in-memory limits of 256 MiB for a pack and for expanded traversal, 64 MiB per object and 200,000 objects. Interrupted imports may leave unreachable objects. SSH, shallow clones, Git LFS, forced pushes, delete operations and multi-ref transactions are unsupported. Agent tools and hosted publication continue to operate locally.
+The client uses the Git v0 smart HTTP protocol, with in-memory limits of 256 MiB for a pack and for expanded traversal, 64 MiB per object and 200,000 objects. Interrupted imports may leave unreachable objects. Git LFS, forced pushes, delete operations and multi-ref transactions are unsupported. Agent tools and hosted publication continue to operate locally.
+
+Use a positive clone depth to limit history. Ordinary fetches preserve the shallow boundary. To restore history, fetch the same branch with `--unshallow` before pushing or using hosted local fetch. MiniGit checks that all previous boundaries have complete history before removing the shallow file. HTTP discovery and downloads retry once on a truncated, empty or interrupted response. Retries restart the request from the beginning. Push POSTs are never automatically replayed by MiniGit.
+
+On POSIX the same build enables `ssh://[user@]host[:port]/absolute/path.git` via OpenSSH on PATH. Use trusted known_hosts entries and noninteractive keys or an SSH agent. The client disables SSH config files and forwarding, requires strict host key checks and rejects `--auth`, encoded paths and shell syntax. The SSH interoperability test substitutes a local executable for OpenSSH and runs standard Git server processes.

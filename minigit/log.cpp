@@ -1,5 +1,6 @@
 #include "log.h"
 #include "object.h"
+#include "shallow.h"
 
 #include <algorithm>
 #include <charconv>
@@ -115,7 +116,8 @@ struct Commit {
   std::string summary;
 };
 
-Commit read_commit(const Repository &repository, const std::string &id) {
+Commit read_commit(const Repository &repository, const std::string &id,
+                   const std::set<std::string> &boundary) {
   const auto object = load(repository, id);
   if (object.type != ObjectType::commit)
     throw Error("Expected a Git commit: " + id);
@@ -151,11 +153,13 @@ Commit read_commit(const Repository &repository, const std::string &id) {
   }
   if (!has_time)
     throw Error("Missing Git committer time: " + id);
+  if (boundary.count(id))
+    commit.parents.clear();
   return commit;
 }
 
 std::string log_start(const Repository &repository,
-                      std::string_view reference) {
+                      std::string_view reference, const std::set<std::string> &boundary) {
   const auto suffix = reference.find_first_of("^~");
   auto id = resolve(repository, reference.substr(0, suffix));
   peel(repository, id);
@@ -194,7 +198,7 @@ std::string log_start(const Repository &repository,
       throw Error("Git log ancestor expression exceeds its history limit");
     steps += hops;
     for (std::size_t hop = 0; hop < hops; ++hop) {
-      auto commit = read_commit(repository, id);
+      auto commit = read_commit(repository, id, boundary);
       if (parent >= commit.parents.size())
         throw Error("Git log ancestor does not exist");
       id = std::move(commit.parents[parent]);
@@ -209,10 +213,11 @@ std::vector<LogEntry> read_log(const Repository &repository,
                                std::string_view reference, std::size_t limit) {
   if (limit == 0)
     return {};
-  auto start = log_start(repository, reference);
+  const auto boundary = read_shallow(repository);
+  auto start = log_start(repository, reference, boundary);
   std::vector<LogEntry> result;
   while (result.size() < limit && result.size() < history_limit) {
-    auto commit = read_commit(repository, start);
+    auto commit = read_commit(repository, start, boundary);
     if (commit.parents.size() > 1 && result.size() + 1 < limit)
       break;
     result.push_back({start, std::move(commit.summary)});
@@ -229,7 +234,7 @@ std::vector<LogEntry> read_log(const Repository &repository,
   for (std::size_t current = 0; current < pending.size(); ++current) {
     const auto &id = pending[current];
     auto &commit = commits.at(id);
-    auto parsed = read_commit(repository, id);
+    auto parsed = read_commit(repository, id, boundary);
     parsed.children = commit.children;
     commit = std::move(parsed);
     if (commit.parents.size() > edge_limit - edge_count)

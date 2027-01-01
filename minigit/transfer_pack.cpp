@@ -197,7 +197,8 @@ using ObjectTypes = std::unordered_map<std::string, std::optional<ObjectType>>;
 template <class Visit>
 void walk_objects(const Repository &repo, const std::string &root,
                   std::optional<ObjectType> root_type, ObjectTypes &seen,
-                  std::size_t &budget, Visit visit) {
+                  std::size_t &budget, Visit visit,
+                  const std::set<std::string> &boundary = {}) {
   std::vector<std::string> pending;
   auto add = [&](std::string_view id, std::optional<ObjectType> type) {
     if (id.size() != repo.object_id_hex_size() ||
@@ -247,11 +248,18 @@ void walk_objects(const Repository &repo, const std::string &root,
         throw Error("Missing Git object target");
       add(line.substr(prefix.size()),
           commit ? std::optional<ObjectType>(ObjectType::tree) : std::nullopt);
+      const bool shallow = commit && boundary.count(id) != 0;
       while (commit && !header.empty()) {
         const auto newline = header.find('\n');
         const auto field = header.substr(0, newline);
-        if (field.substr(0, 7) == "parent ")
-          add(field.substr(7), ObjectType::commit);
+        if (field.substr(0, 7) == "parent ") {
+          const auto parent = field.substr(7);
+          if (parent.size() != repo.object_id_hex_size() ||
+              parent.find_first_not_of("0123456789abcdef") != parent.npos)
+            throw Error("Invalid Git pack commit parent");
+          if (!shallow)
+            add(parent, ObjectType::commit);
+        }
         header.remove_prefix(newline == header.npos ? header.size()
                                                     : newline + 1);
       }
@@ -263,11 +271,25 @@ void walk_objects(const Repository &repo, const std::string &root,
 } // namespace
 
 bool validate_history(const Repository &repo, const std::string &tip,
-                      const std::string &ancestor) {
+                      const std::string &ancestor,
+                      const std::set<std::string> &boundary, HistoryMode mode) {
   ObjectTypes seen;
   std::size_t budget = pack_limit;
-  walk_objects(repo, tip, ObjectType::commit, seen, budget,
-               [](const Object &) {});
+  walk_objects(
+      repo, tip, ObjectType::commit, seen, budget, [](const Object &) {},
+      mode == HistoryMode::restore ? std::set<std::string>{} : boundary);
+  if (mode == HistoryMode::restore) {
+    // All former boundaries share one traversal budget and visited set.
+    for (const auto &cut : boundary)
+      walk_objects(repo, cut, ObjectType::commit, seen, budget,
+                   [](const Object &) {});
+  }
+  if (mode == HistoryMode::shallow_clone)
+    for (const auto &cut : boundary) {
+      auto entry = seen.find(cut);
+      if (entry == seen.end() || entry->second != ObjectType::commit)
+        throw Error("Unreachable shallow boundary");
+    }
   if (ancestor.empty())
     return true;
   const auto found = seen.find(ancestor);

@@ -35,7 +35,10 @@ class Backend(http.server.BaseHTTPRequestHandler):
                    QUERY_STRING=parsed.query, GIT_HTTP_EXPORT_ALL="1", REMOTE_USER="fixture",
                    REQUEST_METHOD=self.command, CONTENT_TYPE=self.headers.get("Content-Type", ""),
                    CONTENT_LENGTH=str(length))
-        response = subprocess.check_output(["git", "http-backend"], input=self.rfile.read(length), env=env)
+        request = self.rfile.read(length)
+        if self.command == "POST":
+            self.server.posts.append(request)
+        response = subprocess.check_output(["git", "http-backend"], input=request, env=env)
         headers, body = response.split(b"\r\n\r\n", 1)
         if self.command == "POST" and self.server.damage:
             body = body[:-1] + bytes([body[-1] ^ 1])
@@ -43,6 +46,11 @@ class Backend(http.server.BaseHTTPRequestHandler):
         for line in headers.decode().splitlines():
             key, value = line.split(": ", 1)
             self.send_header(key, value)
+        if self.command == "POST" and self.server.cut:
+            self.server.cut -= 1
+            self.send_header("Content-Length", str(len(body)))
+            body = body[:len(body)//2]
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
@@ -63,10 +71,20 @@ def roundtrip(server, fmt):
     git(remote, "repack", "-ad")
     url = f"http://127.0.0.1:{server.server_port}/{remote.name}"
     dest = server.root / ("clone " + fmt)
+    server.posts, server.cut = [], 0
     server.damage = True
     mini("clone", url, dest, fails=True)
     assert not dest.exists()
     server.damage = False
+    shallow = server.root / ("shallow-" + fmt)
+    mini("clone", url, shallow, "--depth", "0", fails=True)
+    server.posts, server.cut = [], 1
+    mini("clone", url, shallow, "--depth", "2")
+    assert len(server.posts) == 2 and server.posts[0] == server.posts[1]
+    assert git(shallow, "rev-list", "--count", "HEAD") == b"2"
+    git(shallow, "fsck", "--strict")
+    mini("log", shallow)
+    mini("push", shallow, url, "topic/test", fails=True)
     mini("clone", url, dest)
     assert git(dest, "rev-parse", "--show-object-format").decode() == fmt
     assert git(dest, "symbolic-ref", "HEAD") == b"refs/heads/topic/test"
@@ -78,7 +96,17 @@ def roundtrip(server, fmt):
     (dest / "note").write_bytes(b"written by MiniGit\n")
     mini("add", dest, "note")
     mini("commit", dest, "publish")
-    mini("push", dest, url, "topic/test")
+    server.posts, server.cut = [], 1
+    mini("push", dest, url, "topic/test", fails=True)
+    assert len(server.posts) == 1
+    mini("fetch", shallow, url)
+    assert b"have " + git(seed, "rev-parse", "HEAD") in server.posts[-1]
+    assert git(shallow, "rev-list", "--count", "FETCH_HEAD") == b"3"
+    mini("fetch", shallow, url, "--unshallow")
+    assert b"have " not in server.posts[-1]
+    assert git(shallow, "rev-list", "--count", "FETCH_HEAD") == b"7"
+    assert git(shallow, "rev-parse", "--is-shallow-repository") == b"false"
+    git(shallow, "fsck", "--strict")
     assert git(remote, "show", "HEAD:note") == b"written by MiniGit"
     git(remote, "fsck", "--strict")
     empty = server.root / ("empty-" + fmt + ".git")

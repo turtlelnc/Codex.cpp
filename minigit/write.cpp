@@ -1,6 +1,7 @@
 #include "write.h"
 #include "metadata_io.h"
 #include "pack.h"
+#include "shallow.h"
 #include "untracked.h"
 #include <algorithm>
 #include <charconv>
@@ -503,7 +504,8 @@ void switch_tree(const Repository &repo, const Directory &git, Lock &index, Lock
   update.finish();
 }
 
-bool ancestor(const Repository &repo, const std::string &wanted, const std::string &tip) {
+bool ancestor(const Repository &repo, const std::string &wanted, const std::string &tip,
+              const std::set<std::string> &boundary) {
   std::set<std::string> visited;
   std::vector<std::string> pending{tip};
   std::size_t bytes = 128 * 1024 * 1024;
@@ -520,6 +522,8 @@ bool ancestor(const Repository &repo, const std::string &wanted, const std::stri
     if (!object || object->type != ObjectType::commit || object->data.size() > bytes)
       throw Error("Invalid or oversized merge ancestry");
     bytes -= object->data.size();
+    if (boundary.count(id))
+      continue;
     std::string_view headers(object->data);
     const auto first = headers.find('\n');
     if (first == headers.npos)
@@ -589,9 +593,10 @@ void fast_forward(const Repository &repo, const std::string &target) {
       throw Error("Expected a local branch or commit ID");
     id = reference->value;
   }
-  if (ancestor(repo, id, *current.object_id))
+  const auto boundary = read_shallow(repo);
+  if (ancestor(repo, id, *current.object_id, boundary))
     return;
-  if (!ancestor(repo, *current.object_id, id))
+  if (!ancestor(repo, *current.object_id, id, boundary))
     throw Error("Merge is not a fast-forward");
   switch_tree(repo, git, index, *update.lock, id, id + "\n");
 }

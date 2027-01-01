@@ -79,6 +79,59 @@ def rename_and_edit(repo):
     check_parents(repo, ours, theirs)
 
 
+def modified_rename(repo, ambiguous=False):
+    init(repo)
+    write(repo, "old", "common one\ncommon two\ncommon three\nleft\nright\n")
+    commit(repo)
+    git(repo, "branch", "other")
+    write(repo, "old", "common one\ncommon two\ncommon three\nours\nright\n")
+    ours = commit(repo)
+    git(repo, "checkout", "-q", "other")
+    git(repo, "mv", "old", "new")
+    write(repo, "new", "common one\ncommon two\ncommon three\nleft\ntheirs\n")
+    if ambiguous:
+        write(repo, "another", "common one\ncommon two\ncommon three\nsimilar\n")
+    theirs = commit(repo)
+    git(repo, "checkout", "-q", "main")
+    if ambiguous:
+        merge(repo, "other", status=1)
+        assert git(repo, "rev-parse", "HEAD") == ours
+        assert not (repo / "new").exists()
+        return
+    merge(repo, "other")
+    assert not (repo / "old").exists()
+    assert (repo / "new").read_bytes() == b"common one\ncommon two\ncommon three\nours\ntheirs\n"
+    check_parents(repo, ours, theirs)
+
+
+def independent_bases(repo):
+    init(repo)
+    write(repo, "base", "original\n")
+    commit(repo)
+    git(repo, "branch", "other")
+    write(repo, "first", "first base\n")
+    first = commit(repo)
+    git(repo, "checkout", "-q", "other")
+    write(repo, "second", "second base\n")
+    second = commit(repo)
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "first merge", "other")
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    reverse = git(repo, "commit-tree", tree, "-p", second, "-p", first, "-m", "reverse merge")
+    git(repo, "branch", "-f", "other", reverse)
+    write(repo, "left", "ours\n")
+    ours = commit(repo)
+    git(repo, "checkout", "-q", "other")
+    write(repo, "right", "theirs\n")
+    theirs = commit(repo)
+    git(repo, "checkout", "-q", "main")
+    assert set(git(repo, "merge-base", "--all", "HEAD", "other").splitlines()) == {first, second}
+    merge(repo, "other")
+    assert (repo / "left").read_bytes() == b"ours\n"
+    assert (repo / "right").read_bytes() == b"theirs\n"
+    check_parents(repo, ours, theirs)
+
+
 def detect_conflicts(repo, renames):
     init(repo)
     write(repo, "file", "original\n")
@@ -172,6 +225,9 @@ with tempfile.TemporaryDirectory() as directory:
     checkout(root / "checkout")
     disjoint(root / "disjoint")
     rename_and_edit(root / "rename-edit")
+    modified_rename(root / "modified-rename")
+    modified_rename(root / "ambiguous-rename", ambiguous=True)
+    independent_bases(root / "independent-bases")
     detect_conflicts(root / "overlap", False)
     detect_conflicts(root / "rename-rename", True)
     directory_conflict(root / "directory-conflict")
