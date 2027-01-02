@@ -47,6 +47,7 @@ bool concurrent_leaf(const J &node) const {
 }
 struct Assignment {
   std::string agent, task;
+  size_t answer_limit = 0;
 };
 struct Metrics {
   size_t input = 0, output = 0;
@@ -129,7 +130,8 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
         ToolResult result;
         try {
           result =
-              run(agents.at(jobs[i].agent), jobs[i].task, policy, worker ? &host : nullptr, metrics[i], poll);
+              run(agents.at(jobs[i].agent), jobs[i].task, policy, worker ? &host : nullptr, metrics[i], poll,
+                  jobs[i].answer_limit);
         } catch (const std::exception &) {
           if (!worker || !control || !interrupted(controls(i)))
             throw;

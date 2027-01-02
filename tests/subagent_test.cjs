@@ -17,6 +17,11 @@ const provider = http.createServer(async (req,res) => {
   const body=JSON.parse(data);
   calls.push({body,url:req.url,key:req.headers.authorization});
   res.setHeader('Content-Type','application/json');
+  if(body.model==='left' && body.input[0].content.includes('oversize-test')){
+    res.end(JSON.stringify({output:[{type:'message',role:'assistant',
+      content:[{type:'output_text',text:'x'.repeat(64001)}]}]}));
+    return;
+  }
   if(body.model==='left' && body.input[0].content.includes('retry-test') && retries++===0){
     res.writeHead(400); res.end('{}'); return;
   }
@@ -226,6 +231,16 @@ async function wait(fn) {
   assert.equal(peak,1);
   for(const n of fan.agents.slice(1)) n.tools=[];
   fan.schedule='auto';
+  fan.workflows={overflow:[{id:'answer',type:'agent',agent:'left',
+    prompt:'oversize-test',retry:1,fallback:'right'}]};
+  await rpc('preferences_save',{agent_group:fan});
+  const overflowStart=calls.length;
+  await send('/workflow run overflow sample');
+  assert.deepEqual(calls.slice(overflowStart).map(c=>c.body.model),['left','left','right']);
+  const terminal=(await rpc('snapshot')).events.filter(e=>e.type==='task.state' &&
+    ['left','right'].includes(e.payload.agent) && ['failed','completed'].includes(e.payload.status));
+  assert.deepEqual(terminal.slice(-3).map(e=>[e.payload.agent,e.payload.status]),
+    [['left','failed'],['left','failed'],['right','completed']]);
   const flow=[
     {id:'check',type:'agent',agent:'left',prompt:'retry-test',retry:1},
     {id:'ok',type:'condition',from:'check',key:'approved',equals:true},

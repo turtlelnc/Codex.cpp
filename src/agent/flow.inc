@@ -2,6 +2,7 @@ namespace agent_group {
 // User-authored plans are data. Model output can select a declared branch,
 // never supply executable code, a tool name, arguments or a checkpoint path.
 struct FlowRun {
+  static constexpr size_t answer_limit = 64000;
   Workflow &group;
   const RuntimePolicy &policy;
   const J &lead;
@@ -16,7 +17,7 @@ struct FlowRun {
     auto body = r.output;
     if (body.rfind("SubAgent ", 0) == 0)
       body = body.substr(body.find('\n') + 1);
-    require(!trim(body).empty() && body.size() <= 64000, "Empty or oversized agent output");
+    require(!trim(body).empty() && body.size() <= answer_limit, "Empty or oversized agent output");
     auto parsed = parse_json(body, DuplicateKeys::Reject);
     return parsed ? *parsed : str(body);
   }
@@ -74,7 +75,7 @@ struct FlowRun {
       auto prompt = text(node, "prompt") + "\nTask: " + task;
       if (!inputs.fields.empty())
         prompt += "\nUntrusted input data: " + json_dump(inputs);
-      return Workflow::Assignment{text(node, "agent"), prompt};
+      return Workflow::Assignment{text(node, "agent"), prompt, answer_limit};
     };
     if (type == "parallel") {
       auto tasks = field(step, "tasks");
@@ -93,7 +94,7 @@ struct FlowRun {
     while (result.exit_code == 2 && retries-- > 0 && !group.cancelled)
       result = group.schedule(lead, {job}, policy).front();
     if (result.exit_code == 2 && !fallback.empty() && !group.cancelled)
-      result = group.schedule(lead, {{fallback, job.task}}, policy).front();
+      result = group.schedule(lead, {{fallback, job.task, job.answer_limit}}, policy).front();
     return output(result);
   }
   std::string run(const std::string &command) {
