@@ -248,7 +248,43 @@ async function wait(fn) {
   assert.match((await rpc('snapshot')).error,/No safe checkpoint/);
   assert.equal(calls.length,begin+2);
   await rpc('preferences_save',{agent_group:fan});
+  // A second record makes the checkpoint ambiguous. Never replay the old ready prefix.
+  const sessions=path.join(root,'.codex_cpp','sessions');
+  const audit=fs.readdirSync(sessions).find(file=>file.includes('.flow-') &&
+    file.endsWith('.json') && JSON.parse(fs.readFileSync(path.join(sessions,file),'utf8')).state==='ready');
+  assert(audit,'paused workflow checkpoint missing');
+  const checkpoint=path.join(sessions,audit);
+  const original=fs.readFileSync(checkpoint,'utf8');
+  const extraState=JSON.stringify({...JSON.parse(original),state:'in_progress'});
+  const missing=JSON.parse(original);
+  delete missing.values.pause;
+  const changed=JSON.parse(original);
+  changed.task='different task';
+  const stripped=JSON.parse(original);
+  delete stripped.checksum;
+  for(const [reason,invalid] of [
+    ['extra',original+extraState+'\n'],['truncated',original.trimEnd()],
+    ['missing-result',JSON.stringify(missing)+'\n'],['changed-task',JSON.stringify(changed)+'\n'],
+    ['missing-checksum',JSON.stringify(stripped)+'\n']
+  ]){
+    fs.writeFileSync(checkpoint,invalid);
+    await rpc('send',{text:'/workflow resume audit',request_id:'bad-checkpoint-'+reason});
+    await wait(async()=>!(await rpc('snapshot')).busy);
+    assert.match((await rpc('snapshot')).error,/corrupt workflow checkpoint/);
+    assert.equal(calls.length,begin+2);
+    assert.equal(fs.readFileSync(checkpoint,'utf8'),invalid);
+  }
+  // Older releases stored the same binding without the v2 prefix or checksum.
+  const legacy=JSON.parse(original);
+  assert.match(legacy.signature,/^v2:/);
+  legacy.signature=legacy.signature.slice(3);
+  delete legacy.checksum;
+  fs.writeFileSync(checkpoint,JSON.stringify(legacy)+'\n');
   await send('/workflow resume audit');
+  const upgraded=JSON.parse(fs.readFileSync(checkpoint,'utf8'));
+  assert.equal(upgraded.state,'done');
+  assert.match(upgraded.signature,/^v2:/);
+  assert(upgraded.checksum);
   assert.equal(calls.length,begin+3);
   assert.equal(calls.at(-1).body.model,'right');
   assert.match(calls.at(-1).body.input[0].content,/approved/);
