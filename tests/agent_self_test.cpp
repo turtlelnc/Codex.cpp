@@ -74,6 +74,30 @@ auto check =[&](bool ok,const char* what){std::cout <<(ok ? "PASS " : "FAIL ")<<
     options.wait_quota = wait;
     check(workflow.client(*node).wait_quota == wait, "Explicit Codex agent honors quota wait policy");
   }
+  agent_group::Workflow::Metrics metrics;
+  workflow.remaining = 2;
+  workflow.input_left = 100;
+  agent_group::Workflow::StepPolicy step{64000, [](int, size_t) {
+    throw std::runtime_error("checkpoint unavailable");
+  }};
+  bool failed_reservation = false;
+  try {
+    workflow.reserve(metrics, 40, &step);
+  } catch (const std::runtime_error &) {
+    failed_reservation = true;
+  }
+  check(failed_reservation && workflow.remaining == 2 && workflow.input_left == 100 &&
+            metrics.requests == 0 && metrics.input == 0,
+        "Failed workflow checkpoint leaves the request budget and metrics unchanged");
+  int reservations = 0;
+  step.checkpoint_budget = [&](int remaining, size_t budget) {
+    ++reservations;
+    check(remaining == 1 && budget == 60, "Checkpoint records the post-request budget");
+  };
+  check(workflow.reserve(metrics, 40, &step) && !workflow.reserve(metrics, 61, &step) &&
+            reservations == 1 && workflow.remaining == 1 && workflow.input_left == 60 &&
+            metrics.requests == 1 && metrics.input == 40,
+        "Only granted requests consume a workflow reservation");
 }
 {
   Session history;

@@ -395,9 +395,9 @@ async function wait(fn) {
   const failedSave=await rpc('snapshot');
   assert.match(failedSave.error,/Workflow result budget exhausted/);
   assert.equal(calls.length-beforeLimit,8);
-  const readLimit=()=>fs.readdirSync(sessions).filter(file=>file.includes('.flow-')&&file.endsWith('.json'))
-    .map(file=>JSON.parse(fs.readFileSync(path.join(sessions,file),'utf8'))).find(row=>row.task==='large-set');
-  const prior=readLimit();
+  const readCheckpoint=task=>fs.readdirSync(sessions).filter(file=>file.includes('.flow-')&&file.endsWith('.json'))
+    .map(file=>JSON.parse(fs.readFileSync(path.join(sessions,file),'utf8'))).find(row=>row.task===task);
+  const prior=readCheckpoint('large-set');
   assert.equal(prior.state,'ready');
   assert.deepEqual(prior.values,{start:true});
   assert.equal(prior.remaining,24);
@@ -405,7 +405,7 @@ async function wait(fn) {
   assert.deepEqual(failedSave.events.filter(e=>e.type==='task.state'&&e.payload.agent==='collect')
     .map(e=>e.payload.status),['running','failed']);
   await send('/workflow resume limit');
-  const completed=readLimit();
+  const completed=readCheckpoint('large-set');
   assert.equal(completed.state,'done');
   assert.equal(completed.remaining,16);
   assert(completed.budget<prior.budget);
@@ -420,11 +420,33 @@ async function wait(fn) {
   await wait(async()=>!(await rpc('snapshot')).busy);
   largeAnswers=false;
   assert.match((await rpc('snapshot')).error,/Workflow result budget exhausted/);
-  assert.equal(readLimit().state,'in_progress');
+  assert.equal(readCheckpoint('large-set').state,'in_progress');
   await rpc('send',{text:'/workflow resume limit',request_id:'unsafe-limit-resume'});
   await wait(async()=>!(await rpc('snapshot')).busy);
   assert.match((await rpc('snapshot')).error,/No safe checkpoint/);
   assert.equal(calls.length-beforeLimit,24);
+  // The WebUI stop action terminates the child before it can finish the step.
+  // Every request already received by the provider must survive that exit.
+  fan.workflows={halt:[{id:'pair',type:'parallel',tasks:['left','right'].map(agent=>({agent,prompt:'inspect'}))}]};
+  await rpc('preferences_save',{agent_group:fan});
+  const beforeStop=calls.length;
+  hold=true;
+  await rpc('send',{text:'/workflow run halt stop-test',request_id:'stop-pair'});
+  await wait(async()=>calls.length>=beforeStop+2);
+  await rpc('stop');
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  hold=false;
+  const halted=readCheckpoint('stop-test');
+  assert.equal(halted.state,'ready');
+  assert.deepEqual(halted.values,{});
+  assert.equal(halted.remaining,30);
+  assert(halted.budget<1000000);
+  await send('/workflow resume halt');
+  const resumed=readCheckpoint('stop-test');
+  assert.equal(resumed.state,'done');
+  assert.equal(resumed.remaining,28);
+  assert.equal(1000000-resumed.budget,2*(1000000-halted.budget));
+  assert.equal(calls.length-beforeStop,4);
   const extra=[
     {id:'seq',type:'sequence',steps:[{id:'a',type:'agent',agent:'left'}]},
     {id:'route',type:'switch',from:'seq',key:'approved',cases:{true:'accept'},default:'reject'},

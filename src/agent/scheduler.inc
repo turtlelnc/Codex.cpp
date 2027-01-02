@@ -47,7 +47,10 @@ bool concurrent_leaf(const J &node) const {
 }
 struct Assignment {
   std::string agent, task;
-  size_t answer_limit = 0;
+};
+struct StepPolicy {
+  size_t answer_limit;
+  std::function<void(int, size_t)> checkpoint_budget;
 };
 struct Metrics {
   size_t input = 0, output = 0;
@@ -57,10 +60,14 @@ std::mutex budget_lock;
 size_t input_left = 1000000;
 std::atomic<bool> cancelled{false};
 std::string parent;
-bool reserve(Metrics &m, size_t input) {
+bool reserve(Metrics &m, size_t input, const StepPolicy *flow) {
   std::lock_guard<std::mutex> lock(budget_lock);
   if (cancelled || remaining <= 0 || input > input_left)
     return false;
+  // A stopped child may never get to save the result. Persist the reservation
+  // before sending, and leave the in-memory counters alone if it fails.
+  if (flow && flow->checkpoint_budget)
+    flow->checkpoint_budget(remaining - 1, input_left - input);
   --remaining;
   input_left -= input;
   m.input += input;
@@ -86,9 +93,8 @@ bool direct(const J &lead, const std::string &id) const {
   return children && std::any_of(children->items.begin(), children->items.end(),
                                  [&](const J &child) { return child.str() == id; });
 }
-enum class CancelScope { Assignment, Step };
 std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &jobs,
-                                 const RuntimePolicy &policy, CancelScope scope = CancelScope::Assignment) {
+                                 const RuntimePolicy &policy, const StepPolicy *flow = nullptr) {
   require(!jobs.empty() && jobs.size() <= 16, "Expected 1-16 assignments");
   for (const auto &job : jobs)
     require(direct(lead, job.agent) && !trim(job.task).empty() && job.task.size() <= 32000,
@@ -130,9 +136,8 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
         };
         ToolResult result;
         try {
-          result =
-              run(agents.at(jobs[i].agent), jobs[i].task, policy, worker ? &host : nullptr, metrics[i], poll,
-                  jobs[i].answer_limit);
+          result = run(agents.at(jobs[i].agent), jobs[i].task, policy, worker ? &host : nullptr,
+                       metrics[i], poll, flow);
         } catch (const std::exception &) {
           if (!worker || !control || !interrupted(controls(i)))
             throw;
@@ -167,8 +172,7 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
   auto finish = [&](size_t i) {
     // Ordinary batches return partial reports. A workflow step needs all
     // results, so release paused peers and stop dispatching the next batch.
-    if (results[i].exit_code == 130 ||
-        (scope == CancelScope::Step && results[i].exit_code == 125))
+    if (results[i].exit_code == 130 || (flow && results[i].exit_code == 125))
       cancelled = true;
     report(ids[i], jobs[i].agent,
            (results[i].exit_code == 130 || results[i].exit_code == 125) ? "cancelled"
