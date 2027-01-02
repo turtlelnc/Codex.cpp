@@ -87,9 +87,13 @@ struct FlowRun {
       std::vector<Workflow::Assignment> jobs;
       for (const auto &node : tasks.items)
         jobs.push_back(assignment(node));
+      auto results = group.schedule(lead, jobs, policy, Workflow::CancelScope::Step);
+      // A prior sibling failure must not hide a user cancellation.
+      if (group.cancelled)
+        throw Interrupted{};
       J reports = arr();
-      for (auto &r : group.schedule(lead, jobs, policy))
-        reports.items.push_back(output(r));
+      for (auto &r : results)
+        reports.items.push_back(output(std::move(r)));
       return reports;
     }
     auto job = assignment(step);

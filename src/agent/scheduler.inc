@@ -86,8 +86,9 @@ bool direct(const J &lead, const std::string &id) const {
   return children && std::any_of(children->items.begin(), children->items.end(),
                                  [&](const J &child) { return child.str() == id; });
 }
+enum class CancelScope { Assignment, Step };
 std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &jobs,
-                                 const RuntimePolicy &policy) {
+                                 const RuntimePolicy &policy, CancelScope scope = CancelScope::Assignment) {
   require(!jobs.empty() && jobs.size() <= 16, "Expected 1-16 assignments");
   for (const auto &job : jobs)
     require(direct(lead, job.agent) && !trim(job.task).empty() && job.task.size() <= 32000,
@@ -100,7 +101,7 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
   for (auto &s : plugin_runtime().inspect())
     if (s.name == "model.request" && s.layers.size() > 1)
       parallel = false;
-  std::vector<ToolResult> results(jobs.size(), ToolResult{130, "Interrupted by Esc"});
+  std::vector<ToolResult> results(jobs.size(), ToolResult{130, "Cancelled before starting"});
   std::vector<Metrics> metrics(jobs.size());
   std::vector<std::string> ids;
   for (const auto &j : jobs) {
@@ -138,7 +139,7 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
           result = {125, "Interrupted by user"};
         }
         if (cancelled)
-          return {130, "Interrupted by Esc"};
+          return {130, "Interrupted"};
         if (!worker || !control)
           return result;
         auto state = controls(i);
@@ -148,7 +149,7 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
           state = controls(i);
         }
         if (cancelled)
-          return {130, "Interrupted by Esc"};
+          return {130, "Interrupted"};
         if (host.stopped)
           return {2, "Scheduler closed"};
         if (text(state, "action") == "cancel")
@@ -159,12 +160,15 @@ std::vector<ToolResult> schedule(const J &lead, const std::vector<Assignment> &j
       }
     } catch (const std::exception &e) {
       if (cancelled)
-        return {130, "Interrupted by Esc"};
+        return {130, "Interrupted"};
       return {2, e.what()};
     }
   };
   auto finish = [&](size_t i) {
-    if (results[i].exit_code == 130)
+    // Ordinary batches return partial reports. A workflow step needs all
+    // results, so release paused peers and stop dispatching the next batch.
+    if (results[i].exit_code == 130 ||
+        (scope == CancelScope::Step && results[i].exit_code == 125))
       cancelled = true;
     report(ids[i], jobs[i].agent,
            (results[i].exit_code == 130 || results[i].exit_code == 125) ? "cancelled"
