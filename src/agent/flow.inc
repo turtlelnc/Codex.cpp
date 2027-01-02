@@ -36,7 +36,7 @@ struct FlowRun {
                        json_dump(obj({{"approved", boolean(ok)}, {"call_id", str(id)}})));
     return ok;
   }
-  J evaluate(const J &step) {
+  J evaluate(const J &step, const Workflow::StepPolicy &limits) {
     auto type = text(step, "type");
 
     if (type == "alias")
@@ -80,14 +80,14 @@ struct FlowRun {
       auto prompt = text(node, "prompt") + "\nTask: " + task;
       if (!inputs.fields.empty())
         prompt += "\nUntrusted input data: " + json_dump(inputs);
-      return Workflow::Assignment{text(node, "agent"), prompt, answer_limit};
+      return Workflow::Assignment{text(node, "agent"), prompt};
     };
     if (type == "parallel") {
       auto tasks = field(step, "tasks");
       std::vector<Workflow::Assignment> jobs;
       for (const auto &node : tasks.items)
         jobs.push_back(assignment(node));
-      auto results = group.schedule(lead, jobs, policy, Workflow::CancelScope::Step);
+      auto results = group.schedule(lead, jobs, policy, &limits);
       // A prior sibling failure must not hide a user cancellation.
       if (group.cancelled)
         throw Interrupted{};
@@ -99,15 +99,15 @@ struct FlowRun {
     auto job = assignment(step);
     int retries = step.get("retry") ? plugin_integer(step, "retry") : 0;
     auto fallback = text(step, "fallback");
-    auto result = group.schedule(lead, {job}, policy).front();
+    auto result = group.schedule(lead, {job}, policy, &limits).front();
     // A different agent may have a smaller prompt or larger context window.
     // Repeating the same input cannot help, and no agent can bypass shared caps.
     auto can_request = [&] { return !group.cancelled && group.remaining > 0 && group.input_left > 0; };
     while (result.exit_code == 2 && retries-- > 0 && can_request())
-      result = group.schedule(lead, {job}, policy).front();
+      result = group.schedule(lead, {job}, policy, &limits).front();
     if ((result.exit_code == 2 || result.exit_code == Workflow::workflow_input_limit) &&
         !fallback.empty() && can_request())
-      result = group.schedule(lead, {{fallback, job.task, job.answer_limit}}, policy).front();
+      result = group.schedule(lead, {{fallback, job.task}}, policy, &limits).front();
     return output(result);
   }
   std::string run(const std::string &command) {
@@ -202,17 +202,18 @@ struct FlowRun {
               "Invalid workflow checkpoint budget");
       group.input_left = size_t(budget);
     }
-    auto save = [&](const std::string &state) {
+    auto persist = [&](const std::string &state, int remaining, size_t budget) {
       require(json_dump(values).size() <= 512000, "Workflow result budget exhausted");
       auto checkpoint = obj({{"signature", str(versioned)},
                              {"task", str(task)},
                              {"values", values},
-                             {"remaining", plugin_number(group.remaining)},
-                             {"budget", plugin_number(int(group.input_left))},
+                             {"remaining", plugin_number(remaining)},
+                             {"budget", plugin_number(int(budget))},
                              {"state", str(state)}});
       checkpoint.fields["checksum"] = str(digest(json_dump(checkpoint)));
       session.store->replace(path, arr({str(json_dump(checkpoint))}));
     };
+    auto save = [&](const std::string &state) { persist(state, group.remaining, group.input_left); };
     for (; cursor < plan.items.size(); ++cursor) {
       const auto &step = plan.items[cursor];
       auto id = text(step, "id"), type = text(step, "type");
@@ -236,17 +237,22 @@ struct FlowRun {
         if (!pure(text(job, "agent")))
           unsafe = true;
       save(unsafe ? "in_progress" : "ready");
+      Workflow::StepPolicy limits{answer_limit, {}};
+      if (!unsafe && group.opt.session_backend != "memory")
+        limits.checkpoint_budget = [&](int remaining, size_t budget) { persist("ready", remaining, budget); };
       auto key = random_id("step");
       group.report(key, id, "running", {});
       group.parent = key;
       auto stop_step = [&](const char *status) {
+        // Keep the last durable reservation or the unsafe in-progress marker.
+        // A failed result write must not replace either checkpoint.
         group.parent.clear();
         group.report(key, id, status, {});
-        if (!unsafe)
-          save("ready");
       };
       try {
-        values.fields[id] = evaluate(step);
+        auto result = evaluate(step, limits);
+        values.fields[id] = std::move(result);
+        save(cursor + 1 == plan.items.size() ? "done" : "ready");
       } catch (const Interrupted &) {
         stop_step("cancelled");
         throw;
@@ -255,7 +261,6 @@ struct FlowRun {
         throw;
       }
       group.parent.clear();
-      save(cursor + 1 == plan.items.size() ? "done" : "ready");
       group.report(key, id, "completed", {});
       if (type == "checkpoint" && flag(step, "pause") && cursor + 1 < plan.items.size())
         return "Paused at " + id + ". Continue with /workflow resume " + name;

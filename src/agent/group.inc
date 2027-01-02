@@ -269,7 +269,7 @@ struct Workflow {
   }
 
   ToolResult run(const J &node, const std::string &task, const RuntimePolicy &policy, HostQueue *worker,
-                 Metrics &metrics, const std::function<void()> &poll, size_t answer_limit) {
+                 Metrics &metrics, const std::function<void()> &poll, const StepPolicy *flow) {
     auto api = client(node);
     api.on_activity = {};
     const bool chat = api.style == ApiStyle::ChatCompletions;
@@ -311,12 +311,20 @@ struct Workflow {
         reasoning += delta;
       };
       auto input = join_json_array(chat ? chat_history(history, prompt, true) : responses_history(history));
-      const int input_failure = answer_limit ? workflow_input_limit : 2;
-      if (estimate_tokens(input) + estimate_tokens(tools) + (chat ? 0 : estimate_tokens(prompt)) + 256 >=
-          ContextBudget{api.context_window, api.output_reserve}.input())
+      const int input_failure = flow ? workflow_input_limit : 2;
+      const auto cost = estimate_tokens(input) + estimate_tokens(tools) + (chat ? 0 : estimate_tokens(prompt));
+      if (cost + 256 >= ContextBudget{api.context_window, api.output_reserve}.input())
         return {input_failure, label + " context limit reached"};
-      if (!reserve(metrics,
-                   estimate_tokens(input) + estimate_tokens(tools) + (chat ? 0 : estimate_tokens(prompt))))
+      bool granted = false;
+      if (worker && flow && flow->checkpoint_budget) {
+        // The host owns the journal, including SQLite connections.
+        worker->dispatch([&] {
+          poll();
+          granted = reserve(metrics, cost, flow);
+        });
+      } else
+        granted = reserve(metrics, cost, flow);
+      if (!granted)
         return {cancelled ? 130 : input_failure, label + " request or input budget exhausted"};
       auto response =
           chat ? api.call_chat(input, tools, error, {}, tick, !worker && bool(tui), collect)
@@ -337,7 +345,7 @@ struct Workflow {
       if (response->calls.empty() && trim(response->text.value_or("")).empty())
         return {2, label + " returned no answer"};
       // Reject unusable workflow answers before publishing task success.
-      if (response->calls.empty() && answer_limit && response->text->size() > answer_limit)
+      if (response->calls.empty() && flow && response->text->size() > flow->answer_limit)
         return {2, label + " exceeded the workflow answer limit"};
       if (response->calls.empty())
         return {0, label + "\n" + response->text.value_or("")};
