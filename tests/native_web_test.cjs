@@ -15,7 +15,16 @@ class Client{
  async login(user,token){await this.request('POST','/api/login',{username:user,password:token});await this.request('GET','/api/me');}
 }
 (async()=>{try{
- const fixture=http.createServer((req,res)=>{let raw='';req.on('data',b=>raw+=b);req.on('end',()=>{res.setHeader('Content-Type','application/json');if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture'},{id:'text-embedding-fixture'}]}));const body=JSON.parse(raw),items=body.input||[],index=items.map(x=>x.role).lastIndexOf('user'),prompt=JSON.stringify(items[index]?.content||'');const label=prompt.includes('SECOND')?'SECOND':prompt.includes('PERSONAL')?'PERSONAL':'FIRST';records.push({label,key:req.headers.authorization});const finished=items.slice(index+1).some(x=>x.type==='function_call_output');const output=finished?[{type:'message',role:'assistant',content:[{type:'output_text',text:'DONE '+label}]}]:[{type:'function_call',call_id:'write-'+label,name:'write_file',arguments:JSON.stringify({path:'queue.txt',content:label.toLowerCase()})}];res.end(JSON.stringify({id:'fixture',output}));});});await new Promise(r=>fixture.listen(0,'127.0.0.1',r));model=fixture;const base='http://127.0.0.1:'+fixture.address().port;
+ let delegateCalls=0;
+ const fixture=http.createServer((req,res)=>{let raw='';req.on('data',b=>raw+=b);req.on('end',()=>{res.setHeader('Content-Type','application/json');if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture'},{id:'text-embedding-fixture'}]}));const body=JSON.parse(raw);
+ if(body.model==='cancel-delegate'){
+   ++delegateCalls;
+   // Leave the response pending until the task owner cancels.
+   const timeout=setTimeout(()=>res.end('{}'),15000);
+   res.on('close',()=>clearTimeout(timeout));
+   return;
+ }
+ const items=body.input||[],index=items.map(x=>x.role).lastIndexOf('user'),prompt=JSON.stringify(items[index]?.content||'');const label=prompt.includes('SECOND')?'SECOND':prompt.includes('PERSONAL')?'PERSONAL':'FIRST';records.push({label,key:req.headers.authorization});const finished=items.slice(index+1).some(x=>x.type==='function_call_output');const output=finished?[{type:'message',role:'assistant',content:[{type:'output_text',text:'DONE '+label}]}]:[{type:'function_call',call_id:'write-'+label,name:'write_file',arguments:JSON.stringify({path:'queue.txt',content:label.toLowerCase()})}];res.end(JSON.stringify({id:'fixture',output}));});});await new Promise(r=>fixture.listen(0,'127.0.0.1',r));model=fixture;const base='http://127.0.0.1:'+fixture.address().port;
  const workspace=path.join(temp,'project');fs.mkdirSync(workspace);fs.writeFileSync(path.join(workspace,'hello.txt'),'hello');
  let p=await launch(['web','--max-steps','unlimited','--root',workspace,'--provider','custom','--base-url',base,'--model','fixture','--api-key-env','MY_API_KEY'],{MY_API_KEY:'fixture-local-key'});let c=new Client(p);await c.request('GET','/api/me');
  assert.equal((await c.rpc('read',{path:'hello.txt'})).version,require('crypto').createHash('sha256').update('hello').digest('hex'));
@@ -47,6 +56,47 @@ class Client{
  await bob.rpc('tool_log',{project:'log-scope',scope:'personal',session_id:'session-scope',call_id:'scope-call'},400);
  console.log('PASS full tool log nonmember rejection and personal-user isolation');
  const shared=await alice.rpc('provider_save',{name:'Shared',base_url:base,api:'responses',models:['fixture'],key:'fixture-project-key'});await alice.rpc('provider_use',{id:shared.id});
+ // Shared jobs run with the submitting user's preferences and controls.
+ const original=await bob.rpc('preferences');
+ await bob.rpc('preferences_save',{subagents:true,agent_group:{
+   root:'lead',agents:[
+     {id:'lead',model:'fixture',tools:[],children:['worker']},
+     {id:'worker',model:'cancel-delegate',tools:[],children:[]}
+   ],workflows:{inspect:[{id:'check',type:'agent',agent:'worker',retry:1}]}
+ }});
+ const cancelRequest={text:'/workflow run inspect sample',request_id:'shared-cancel'};
+ const submitted=await bob.rpc('send',cancelRequest);
+ const running=await wait(async()=>{
+   const view=await bob.rpc('snapshot',{since:''});
+   if(view.error)throw Error(view.error);
+   const task=view.events.find(e=>e.type==='task.state' && e.payload.controllable);
+   return task && delegateCalls && {view,task:task.payload};
+ });
+ const control={task_id:running.task.id,expected_session:running.view.session_id,action:'cancel'};
+ const canControl=events=>events.find(e=>e.type==='task.state' && e.payload.id===control.task_id &&
+   e.payload.status==='running')?.payload.controllable;
+ assert.equal(canControl((await alice.rpc('snapshot')).events),false);
+ const observer=await alice.rpc('snapshot',{since:running.view.revision});
+ assert.equal(canControl(observer.changes.events),false);
+ const owner=await bob.rpc('snapshot',{since:observer.revision});
+ assert.equal(canControl(owner.changes.events),true);
+ await alice.rpc('task_control',{...control,actor:'bob'},400);
+ await bob.rpc('task_control',{...control,expected_session:'stale'},400);
+ await bob.rpc('task_control',{...control,action:'pause'});
+ await bob.rpc('task_control',{...control,action:'resume'});
+ await bob.rpc('task_control',control);
+ const cancelled=await wait(async()=>{
+   const info=await alice.rpc('project_status');
+   return !info.busy && info;
+ });
+ assert.equal(cancelled.jobs.find(j=>j.id===submitted.job).status,'cancelled');
+ assert.equal(cancelled.blocked,false);
+ assert.equal(delegateCalls,1);
+ assert.equal((await bob.rpc('send',cancelRequest)).status,'cancelled');
+ assert.equal((await bob.rpc('snapshot')).error,'Task stopped');
+ await bob.rpc('task_control',control,400);
+ await bob.rpc('preferences_save',{agent_group:original.agent_group,subagents:original.subagents});
+ console.log('PASS hosted task ownership, cancellation and queue status');
  const first=await alice.rpc('send',{text:'FIRST',request_id:'shared-first'}),second=await bob.rpc('send',{text:'SECOND',request_id:'shared-second'});
  assert.equal((await bob.rpc('send',{text:'SECOND',request_id:'shared-second'})).job,second.job);
  snap=await wait(async()=>{const s=await bob.rpc('snapshot');return s.pending?s:false;});await bob.rpc('approve',{approval:snap.pending.call_id,allow:true});snap=await wait(async()=>{const s=await alice.rpc('snapshot');return s.pending?s:false;});await alice.rpc('approve',{approval:snap.pending.call_id,allow:true});

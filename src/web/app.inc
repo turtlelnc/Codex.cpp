@@ -34,7 +34,7 @@ struct App {
   std::mutex hosted_git_mutex;
   std::thread worker;
   std::unique_ptr<Child> child;
-  bool busy = false, stopping = false;
+  bool busy = false, stopping = false, task_cancelled = false;
   std::string sid, error, draft, reasoning_draft, permission = "workspace", active = "codex", pending_id;
   J model_activity = obj(), task_controls = obj();
   std::string task_owner, task_channel;
@@ -559,11 +559,16 @@ struct App {
   std::deque<std::pair<std::string, std::map<std::string, std::string>>> snapshot_versions;
   std::string row_hash_key;
   std::map<std::string, std::string> row_hashes;
-  J snapshot(const J *request = nullptr, bool include_login_notices = true) {
+  J snapshot(const J *request = nullptr, bool include_login_notices = true,
+             const std::string &actor = "") {
     const auto &timeline = journal();
     // Authorize the view before hashing/versioning it. Full and delta replies
     // must never share an unfiltered event payload with an unauthorized reader.
     J visible_events = events;
+    if (actor != task_owner)
+      for (auto &event : visible_events.items)
+        if (text(event, "type") == "task.state")
+          event.fields["payload"].fields["controllable"] = boolean(false);
     if (!include_login_notices)
       visible_events.items.erase(
           std::remove_if(visible_events.items.begin(), visible_events.items.end(),
@@ -810,9 +815,10 @@ struct App {
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (stopping || child->status == 130)
+        if (stopping || child->status == 130) {
+          task_cancelled = true;
           error = "Task stopped";
-        else if (child->status) {
+        } else if (child->status) {
           const auto status = "Agent failed (exit " + std::to_string(child->status) + ")";
           error = reported_error.empty()
                       ? status + ". No structured error was received; the cause could not be determined."
@@ -844,6 +850,7 @@ struct App {
       try {
         save();
       } catch (...) {
+        task_cancelled = false;
         error = "Cannot persist completed task state";
       }
       });
@@ -863,6 +870,7 @@ struct App {
     task_controls = obj();
     active_tasks.clear();
     stopping = false;
+    task_cancelled = false;
     events = arr();
     pending = J{};
     draft.clear();
@@ -1030,7 +1038,7 @@ struct App {
     if (op == "list")
       return obj({{"projects", arr({str("local")})}});
     if (op == "snapshot")
-      return snapshot(&request, include_login_notices);
+      return snapshot(&request, include_login_notices, actor);
     if (op == "tool_log") {
       require(!sid.empty() && text(request, "session_id") == sid, "Session changed; reopen the tool log");
       auto call_id = text(request, "call_id");
