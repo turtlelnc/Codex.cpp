@@ -148,6 +148,9 @@ struct FlowRun {
                               {"codex", boolean(group.current.chatgpt_auth)},
                               {"destinations", destinations},
                               {"scope", str(getenv_or("CODEX_CPP_FLOW_SCOPE"))}})));
+    // Keep legacy checkpoints readable. A versioned signature prevents a
+    // missing checksum on a new record from being treated as legacy data.
+    const auto versioned = "v2:" + signature;
     size_t cursor = 0;
     if (mode == "resume") {
       auto file = session.store->open(path);
@@ -162,7 +165,15 @@ struct FlowRun {
                   field(*parsed, "task").kind == J::String,
               "Missing or corrupt workflow checkpoint");
       auto &saved = *parsed;
-      require(text(saved, "signature") == signature && text(saved, "state") == "ready" && task.empty(),
+      const auto binding = text(saved, "signature");
+      if (binding.rfind("v2:", 0) == 0 || saved.get("checksum")) {
+        const auto checksum = text(saved, "checksum");
+        saved.fields.erase("checksum");
+        require(binding.rfind("v2:", 0) == 0 && checksum == digest(json_dump(saved)),
+                "Missing or corrupt workflow checkpoint");
+      }
+      require((binding == signature || binding == versioned) &&
+                  text(saved, "state") == "ready" && task.empty(),
               "No safe checkpoint for this session, workflow and policy");
       task = text(saved, "task");
       values = field(saved, "values");
@@ -179,12 +190,13 @@ struct FlowRun {
     }
     auto save = [&](const std::string &state) {
       require(json_dump(values).size() <= 512000, "Workflow result budget exhausted");
-      auto checkpoint = obj({{"signature", str(signature)},
+      auto checkpoint = obj({{"signature", str(versioned)},
                              {"task", str(task)},
                              {"values", values},
                              {"remaining", plugin_number(group.remaining)},
                              {"budget", plugin_number(int(group.input_left))},
                              {"state", str(state)}});
+      checkpoint.fields["checksum"] = str(digest(json_dump(checkpoint)));
       session.store->replace(path, arr({str(json_dump(checkpoint))}));
     };
     for (; cursor < plan.items.size(); ++cursor) {
