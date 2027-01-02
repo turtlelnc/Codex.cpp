@@ -248,6 +248,23 @@ async function wait(fn) {
   assert.match((await rpc('snapshot')).error,/No safe checkpoint/);
   assert.equal(calls.length,begin+2);
   await rpc('preferences_save',{agent_group:fan});
+  // A second record makes the checkpoint ambiguous. Never replay the old ready prefix.
+  const sessions=path.join(root,'.codex_cpp','sessions');
+  const audit=fs.readdirSync(sessions).find(file=>file.includes('.flow-') &&
+    file.endsWith('.json') && JSON.parse(fs.readFileSync(path.join(sessions,file),'utf8')).state==='ready');
+  assert(audit,'paused workflow checkpoint missing');
+  const checkpoint=path.join(sessions,audit);
+  const original=fs.readFileSync(checkpoint,'utf8');
+  const extraState=JSON.stringify({...JSON.parse(original),state:'in_progress'});
+  for(const [reason,invalid] of [['extra',original+extraState+'\n'],['truncated',original.trimEnd()]]){
+    fs.writeFileSync(checkpoint,invalid);
+    await rpc('send',{text:'/workflow resume audit',request_id:'bad-checkpoint-'+reason});
+    await wait(async()=>!(await rpc('snapshot')).busy);
+    assert.match((await rpc('snapshot')).error,/corrupt workflow checkpoint/);
+    assert.equal(calls.length,begin+2);
+    assert.equal(fs.readFileSync(checkpoint,'utf8'),invalid);
+  }
+  fs.writeFileSync(checkpoint,original);
   await send('/workflow resume audit');
   assert.equal(calls.length,begin+3);
   assert.equal(calls.at(-1).body.model,'right');

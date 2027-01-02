@@ -152,7 +152,11 @@ struct FlowRun {
     if (mode == "resume") {
       auto file = session.store->open(path);
       std::string line;
-      std::getline(*file, line);
+      // Each store replaces the checkpoint with one newline-terminated record.
+      // Never resume a ready prefix if another state or a partial write follows.
+      require(std::getline(*file, line) && !file->eof() &&
+                  file->peek() == std::char_traits<char>::eof() && !file->bad(),
+              "Missing or corrupt workflow checkpoint");
       auto parsed = parse_json(line, DuplicateKeys::Reject);
       require(parsed && parsed->kind == J::Object && field(*parsed, "values").kind == J::Object &&
                   field(*parsed, "task").kind == J::String,
