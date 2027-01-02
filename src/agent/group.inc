@@ -267,7 +267,7 @@ struct Workflow {
   }
 
   ToolResult run(const J &node, const std::string &task, const RuntimePolicy &policy, HostQueue *worker,
-                 Metrics &metrics, const std::function<void()> &poll) {
+                 Metrics &metrics, const std::function<void()> &poll, size_t answer_limit) {
     auto api = client(node);
     api.on_activity = {};
     const bool chat = api.style == ApiStyle::ChatCompletions;
@@ -333,6 +333,9 @@ struct Workflow {
             return {126, "Tools unavailable for this assignment"};
       if (response->calls.empty() && trim(response->text.value_or("")).empty())
         return {2, label + " returned no answer"};
+      // Reject unusable workflow answers before publishing task success.
+      if (response->calls.empty() && answer_limit && response->text->size() > answer_limit)
+        return {2, label + " exceeded the workflow answer limit"};
       if (response->calls.empty())
         return {0, label + "\n" + response->text.value_or("")};
       if (chat && has_reasoning)
