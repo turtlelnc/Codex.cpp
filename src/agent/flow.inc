@@ -242,11 +242,16 @@ struct FlowRun {
       auto stop_step = [&](const char *status) {
         group.parent.clear();
         group.report(key, id, status, {});
-        if (!unsafe)
+        if (!unsafe) {
+          // Keep the previous cursor, but charge the requests already made
+          // even if the combined results did not fit in the checkpoint.
+          values.fields.erase(id);
           save("ready");
+        }
       };
       try {
         values.fields[id] = evaluate(step);
+        save(cursor + 1 == plan.items.size() ? "done" : "ready");
       } catch (const Interrupted &) {
         stop_step("cancelled");
         throw;
@@ -255,7 +260,6 @@ struct FlowRun {
         throw;
       }
       group.parent.clear();
-      save(cursor + 1 == plan.items.size() ? "done" : "ready");
       group.report(key, id, "completed", {});
       if (type == "checkpoint" && flag(step, "pause") && cursor + 1 < plan.items.size())
         return "Paused at " + id + ". Continue with /workflow resume " + name;
