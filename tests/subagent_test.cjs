@@ -231,6 +231,27 @@ async function wait(fn) {
   assert.equal(peak,1);
   for(const n of fan.agents.slice(1)) n.tools=[];
   fan.schedule='auto';
+  fan.workflows={interrupt:[{id:'review',type:'agent',agent:'left',retry:2,fallback:'right'}]};
+  await rpc('preferences_save',{agent_group:fan});
+  hold=true;
+  const cancelStart=calls.length;
+  await rpc('send',{text:'/workflow run interrupt sample',request_id:'cancel-workflow'});
+  await wait(async()=>{
+    snapshot=await rpc('snapshot');
+    running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
+    return running.length===1 && calls.length>cancelStart;
+  });
+  await control('left','cancel');
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  hold=false;
+  const stopped=(await rpc('snapshot')).events;
+  assert.equal((await rpc('snapshot')).error,'Task stopped');
+  assert.deepEqual(calls.slice(cancelStart).map(c=>c.body.model),['left']);
+  assert.deepEqual(stopped.filter(e=>e.type==='task.state' && e.payload.agent==='review')
+    .map(e=>e.payload.status),['running','cancelled']);
+  assert.deepEqual(stopped.filter(e=>e.type==='turn.completed').map(e=>e.payload.status),['interrupted']);
+  await send('/workflow resume interrupt');
+  assert.deepEqual(calls.slice(cancelStart).map(c=>c.body.model),['left','left']);
   fan.workflows={overflow:[{id:'answer',type:'agent',agent:'left',
     prompt:'oversize-test',retry:1,fallback:'right'}]};
   await rpc('preferences_save',{agent_group:fan});

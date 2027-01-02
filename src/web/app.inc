@@ -810,7 +810,7 @@ struct App {
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        if (stopping)
+        if (stopping || child->status == 130)
           error = "Task stopped";
         else if (child->status) {
           const auto status = "Agent failed (exit " + std::to_string(child->status) + ")";

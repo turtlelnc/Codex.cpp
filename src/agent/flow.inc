@@ -2,6 +2,9 @@ namespace agent_group {
 // User-authored plans are data. Model output can select a declared branch,
 // never supply executable code, a tool name, arguments or a checkpoint path.
 struct FlowRun {
+  struct Interrupted : std::runtime_error {
+    Interrupted() : std::runtime_error("Workflow cancelled") {}
+  };
   static constexpr size_t answer_limit = 64000;
   Workflow &group;
   const RuntimePolicy &policy;
@@ -13,6 +16,8 @@ struct FlowRun {
     return group.specs(node, false) == "[]";
   }
   J output(ToolResult r) {
+    if (r.exit_code == 125 || r.exit_code == 130)
+      throw Interrupted{};
     require(r.exit_code == 0, "Workflow task failed: " + utf8_prefix(r.output, 512));
     auto body = r.output;
     if (body.rfind("SubAgent ", 0) == 0)
@@ -212,7 +217,7 @@ struct FlowRun {
         group.cancelled = true;
 #endif
       if (group.cancelled)
-        throw std::runtime_error("Workflow cancelled");
+        throw Interrupted{};
       auto test = field(step, "if");
       if (step.get("if") &&
           json_dump(field(values, text(test, "from"))) != json_dump(field(test, "equals"))) {
@@ -230,13 +235,19 @@ struct FlowRun {
       auto key = random_id("step");
       group.report(key, id, "running", {});
       group.parent = key;
-      try {
-        values.fields[id] = evaluate(step);
-      } catch (...) {
+      auto stop_step = [&](const char *status) {
         group.parent.clear();
-        group.report(key, id, "failed", {});
+        group.report(key, id, status, {});
         if (!unsafe)
           save("ready");
+      };
+      try {
+        values.fields[id] = evaluate(step);
+      } catch (const Interrupted &) {
+        stop_step("cancelled");
+        throw;
+      } catch (...) {
+        stop_step("failed");
         throw;
       }
       group.parent.clear();
