@@ -1,4 +1,5 @@
 #include "hosted.h"
+#include "shallow.h"
 #include "metadata_io.h"
 #include "log.h"
 #include "tree.h"
@@ -83,6 +84,8 @@ void initialize_bare(const fs::path &root, std::string_view branch) {
 void fetch_local(const Repository &repo, const Repository &source, std::string_view refspec) {
   if (!repo.is_hosted() || repo.object_id_hex_size() != source.object_id_hex_size() || refspec.empty())
     throw Error("Invalid local Git transfer");
+  if (!read_shallow(source).empty() || !read_shallow(repo).empty())
+    throw Error("Local Git transfer requires complete history");
   const auto separator = refspec.find(':');
   const auto reference = refspec.substr(0, separator);
   if (reference.empty()) throw Error("Invalid local Git source reference");

@@ -124,7 +124,7 @@ int main(int argc, char **argv) {
                    "| minigit commit REPO MESSAGE\nminigit init-bare REPO [BRANCH] | minigit branch REPO NAME\n";
       std::cerr << "minigit checkout|merge REPO NAME\n";
 #ifdef MINIGIT_HTTP
-      std::cerr << "minigit clone URL DEST [BRANCH] | minigit fetch REPO URL [BRANCH] | minigit push REPO URL BRANCH [--auth]\n";
+      std::cerr << "minigit clone URL DEST [BRANCH] [--depth N] | minigit fetch REPO URL [BRANCH] [--unshallow] | minigit push REPO URL BRANCH [--auth]\n";
 #endif
       return 2;
     }

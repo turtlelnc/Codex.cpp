@@ -1,4 +1,9 @@
 #include "remote.h"
+#include "digest.h"
+#include "shallow.h"
+#ifdef MINIGIT_SSH
+#include "ssh.h"
+#endif
 #include "metadata_io.h"
 #include "transfer_pack.h"
 #include "write.h"
@@ -116,6 +121,13 @@ struct Http {
     }
     set(CURLOPT_HTTPHEADER, headers.get());
     auto result = curl_easy_perform(c);
+    // A receive-pack POST can already have updated the remote.
+    if ((!body || service == "git-upload-pack") &&
+        (result == CURLE_PARTIAL_FILE || result == CURLE_GOT_NOTHING ||
+         result == CURLE_RECV_ERROR)) {
+      response.bytes.clear();
+      result = curl_easy_perform(c);
+    }
     if (result != CURLE_OK)
       throw Error(std::string("Git HTTP transfer failed: ") +
                   curl_easy_strerror(result));
@@ -132,6 +144,44 @@ struct Http {
   }
 };
 
+struct Transport {
+  std::string url, service;
+  std::unique_ptr<Http> http;
+#ifdef MINIGIT_SSH
+  std::unique_ptr<Ssh> ssh;
+#endif
+  Transport(std::string address, bool push, bool auth) {
+#ifdef MINIGIT_SSH
+    if (address.rfind("ssh://", 0) == 0) {
+      if (auth || address.find_first_of("\"\\\r\n") != address.npos)
+        throw Error("Invalid SSH URL or authentication option");
+      ssh = std::make_unique<Ssh>(address, push);
+      service = ssh->service;
+      url = address;
+      return;
+    }
+#endif
+    http = std::make_unique<Http>(address, push, auth);
+    service = http->service;
+    url = http->url;
+  }
+  std::string request(const std::string *body = nullptr) const {
+#ifdef MINIGIT_SSH
+    if (ssh)
+      return ssh->request(body);
+#endif
+    return http->request(body);
+  }
+  std::string marker(const std::string &ref) const {
+    std::string result = "\t\tMiniGit ";
+    constexpr char digits[] = "0123456789abcdef";
+    for (unsigned char byte : object_storage::digest(url + '\0' + ref, 32)) {
+      result += digits[byte >> 4];
+      result += digits[byte & 15];
+    }
+    return result + "\n";
+  }
+};
 std::string packet(const std::string &line) {
   if (line.size() > 65516)
     throw Error("Git packet too large");
@@ -168,7 +218,7 @@ struct Advertisement {
   std::set<std::string> caps;
   std::string branch, format = "sha1";
   size_t width() const { return format == "sha1" ? 40 : 64; }
-  explicit Advertisement(const Http &http) {
+  explicit Advertisement(const Transport &http) {
     auto response = http.request();
     std::string_view data(response);
     if (next_packet(data) != "# service=" + http.service || next_packet(data))
@@ -238,26 +288,47 @@ void check_branch(const std::string &branch) {
   }
 }
 
-std::string download(const Http &http, const Advertisement &ad,
-                     const std::string &ref) {
+std::string download(const Transport &http, const Advertisement &ad,
+                     const std::string &ref, std::set<std::string> &boundary,
+                     unsigned depth, const std::string &have = {}) {
   if (!ad.refs.count(ref))
     throw Error("Branch missing on remote");
   const auto &id = ad.refs.at(ref);
   auto capabilities = ad.format_cap();
   if (ad.caps.count("ofs-delta"))
     capabilities += " ofs-delta";
-  auto request =
-      packet("want " + id + capabilities + "\n") + "0000" + packet("done\n");
+  auto request = packet("want " + id + capabilities + "\n");
+  if ((depth || !boundary.empty()) && !ad.caps.count("shallow"))
+    throw Error("Remote lacks shallow support");
+  for (const auto &cut : boundary)
+    request += packet("shallow " + cut + "\n");
+  if (depth)
+    request += packet("deepen " + std::to_string(depth) + "\n");
+  request += "0000";
+  if (!have.empty())
+    request += packet("have " + have + "\n");
+  request += packet("done\n");
   auto response = http.request(&request);
   std::string_view bytes(response);
-  if (next_packet(bytes) != "NAK" || bytes.substr(0, 4) != "PACK")
+  if (depth) {
+    while (auto line = next_packet(bytes)) {
+      if (line->substr(0, 8) != "shallow " || line->size() != 8 + ad.width() ||
+          line->find_first_not_of("0123456789abcdef", 8) != line->npos ||
+          boundary.size() >= 100000 ||
+          !boundary.emplace(line->substr(8)).second)
+        throw Error("Invalid remote shallow boundary");
+    }
+  }
+  auto ack = next_packet(bytes);
+  if ((ack != "NAK" && (have.empty() || ack != "ACK " + have)) ||
+      bytes.substr(0, 4) != "PACK")
     throw Error("Expected non-thin Git pack");
   response.erase(0, response.size() - bytes.size());
   return response;
 }
 
-void push(const Repository &repo, const Http &http, const Advertisement &ad,
-          const std::string &ref) {
+void push(const Repository &repo, const Transport &http,
+          const Advertisement &ad, const std::string &ref) {
   auto local = repo.read_ref(ref);
   if (!local || local->kind != Reference::Kind::direct ||
       !ad.caps.count("report-status"))
@@ -282,19 +353,39 @@ void push(const Repository &repo, const Http &http, const Advertisement &ad,
 }
 
 void receive(const Repository &repo, const std::string &tip,
-             const std::string &pack) {
-  import_pack(repo, pack);
-  validate_history(repo, tip, {});
+             const std::string &pack, const std::string &marker,
+             const std::set<std::string> &boundary, bool initial = false,
+             bool unshallow = false) {
   Directory git(repo.git_dir());
-  Lock(git, "FETCH_HEAD").publish(tip + "\t\tremote branch\n");
+  Lock fetch(git, "FETCH_HEAD");
+  Lock shallow(git, "shallow");
+  if (!initial && read_shallow(repo) != boundary)
+    throw Error("Shallow state changed during fetch");
+  import_pack(repo, pack);
+  if (unshallow) {
+    validate_history(repo, tip, {}, boundary, HistoryMode::restore);
+    fs::remove(repo.git_dir() / "shallow");
+  } else {
+    validate_history(repo, tip, {}, boundary,
+                     initial ? HistoryMode::shallow_clone
+                             : HistoryMode::normal);
+    if (initial && !boundary.empty()) {
+      std::string lines;
+      for (const auto &cut : boundary)
+        lines += cut + "\n";
+      shallow.publish(lines, false);
+    }
+  }
+  fetch.publish(tip + marker);
 }
 
-void clone(const fs::path &dest, const Http &http, const Advertisement &ad,
-           const std::string &branch) {
+void clone(const fs::path &dest, const Transport &http, const Advertisement &ad,
+           const std::string &branch, unsigned depth) {
   if (fs::exists(fs::symlink_status(dest)))
     throw Error("Clone destination must not exist");
   const auto ref = "refs/heads/" + branch;
-  auto pack = download(http, ad, ref);
+  std::set<std::string> boundary;
+  auto pack = download(http, ad, ref, boundary, depth);
   // Prepare everything beside the destination. Only a complete checkout becomes
   // visible.
   auto staging = dest;
@@ -304,7 +395,7 @@ void clone(const fs::path &dest, const Http &http, const Advertisement &ad,
   try {
     initialize(staging, ad.format);
     auto repo = Repository::open(staging);
-    receive(repo, ad.refs.at(ref), pack);
+    receive(repo, ad.refs.at(ref), pack, http.marker(ref), boundary, true);
     {
       Directory git(repo.git_dir());
       Lock(git, "HEAD").publish("ref: " + ref + "\n");
@@ -345,16 +436,30 @@ int remote_command(int argc, char **argv) {
     --argc;
   const std::string_view op(argv[1]);
   const bool cloning = op == "clone", pushing = op == "push";
+  unsigned depth = 0;
+  if (cloning && argc >= 6 && std::string_view(argv[argc - 2]) == "--depth") {
+    std::string_view value(argv[argc - 1]);
+    auto parsed =
+        std::from_chars(value.data(), value.data() + value.size(), depth);
+    if (parsed.ec != std::errc() || parsed.ptr != value.data() + value.size() ||
+        !depth || depth > 2147483647)
+      throw Error("Invalid clone depth");
+    argc -= 2;
+  }
+  bool unshallow = op == "fetch" && argc >= 5 &&
+                   std::string_view(argv[argc - 1]) == "--unshallow";
+  if (unshallow)
+    --argc;
   if ((argc != 4 && argc != 5) || (pushing && argc != 5))
     throw Error("Expected URL, repository and branch");
   auto root = fs::u8path(argv[cloning ? 3 : 2]);
-  Http http(argv[cloning ? 2 : 3], pushing, auth);
+  Transport http(argv[cloning ? 2 : 3], pushing, auth);
   Advertisement ad(http);
   auto branch = argc == 5 ? std::string(argv[4]) : ad.branch;
   check_branch(branch);
   const auto ref = "refs/heads/" + branch;
   if (cloning)
-    clone(root, http, ad, branch);
+    clone(root, http, ad, branch, depth);
   else {
     auto repo = Repository::open(root);
     if (repo.common_dir() != repo.git_dir() ||
@@ -362,11 +467,28 @@ int remote_command(int argc, char **argv) {
       throw Error("Network transfer requires repository-local metadata");
     if (repo.object_id_hex_size() != ad.width())
       throw Error("Remote object format differs from repository");
+    auto boundary = read_shallow(repo);
+    if (pushing && !boundary.empty())
+      throw Error("Unshallow before pushing");
+    if (unshallow && boundary.empty())
+      throw Error("Repository is already complete");
     if (pushing)
       push(repo, http, ad, ref);
     else {
-      auto pack = download(http, ad, ref);
-      receive(repo, ad.refs.at(ref), pack);
+      auto marker = http.marker(ref);
+      std::string have;
+      auto previous =
+          object_storage::read_file(repo.git_dir() / "FETCH_HEAD", 65536);
+      if (!unshallow && previous &&
+          previous->size() == ad.width() + marker.size() &&
+          previous->substr(ad.width()) == marker) {
+        have = previous->substr(0, ad.width());
+        validate_history(repo, have, {}, boundary);
+      }
+      std::set<std::string> empty;
+      auto pack =
+          download(http, ad, ref, have.empty() ? empty : boundary, 0, have);
+      receive(repo, ad.refs.at(ref), pack, marker, boundary, false, unshallow);
     }
   }
   return 0;

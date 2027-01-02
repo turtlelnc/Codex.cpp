@@ -30,6 +30,8 @@ struct App {
   Workspace workspace;
   fs::path binary, home, auth_home, state_path, registry_path;
   std::recursive_mutex mutex;
+  // Shared by all hosted users of this workspace, independent of UI state.
+  std::mutex hosted_git_mutex;
   std::thread worker;
   std::unique_ptr<Child> child;
   bool busy = false, stopping = false;

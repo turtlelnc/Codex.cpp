@@ -152,6 +152,14 @@ public:
     const auto leaf = folder->path / worktree_component(path.substr(start));
     if (regular_file(leaf) != (old != nullptr))
       throw Error("Worktree path changed or contains an untracked file");
+    if (next && next->mode == 0160000) {
+      created.push_back(leaf);
+      if (!CreateDirectoryW(leaf.c_str(), nullptr)) {
+        created.pop_back();
+        throw Error("Cannot create empty submodule directory");
+      }
+      return;
+    }
     const auto key = std::to_string(changes.size());
     changes.push_back({leaf, old ? scratch->path / (key + ".old") : fs::path{},
                        next ? scratch->path / (key + ".new") : fs::path{}});

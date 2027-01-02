@@ -52,17 +52,17 @@ async function wait(fn) {
   }
   throw Error("update test timeout");
 }
-async function install(action, expected) {
+async function install(action, expected, expectedError) {
+  // Successive negative cases must each observe their own helper's receipt.
+  const receipt = path.join(profile, "updates", "result.json");
+  fs.rmSync(receipt, { force: true });
   run(["update", action, "--yes"]);
   await wait(() => {
-    try {
-      return (
-        JSON.parse(fs.readFileSync(path.join(profile, "updates", "result.json"))).status ===
-        expected
-      );
-    } catch {
-      return false;
-    }
+    if (!fs.existsSync(receipt)) return false;
+    const result = JSON.parse(fs.readFileSync(receipt, "utf8"));
+    assert.equal(result.status, expected, action + ": " + JSON.stringify(result));
+    if (expectedError) assert.match(result.error, expectedError);
+    return true;
   });
 }
 (async () => {
@@ -121,7 +121,36 @@ async function install(action, expected) {
     active.stdin.write("/quit\n");
     await new Promise((r) => active.once("exit", r));
     active = null;
-    await install("install", "installed");
+    if (process.platform === "win32") {
+      // Hold a read-only handle through the first replacement attempt, like
+      // an indexer scanning the image. Let the helper finish without relaunch.
+      const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+        $ErrorActionPreference = 'Stop'
+        $handle = [IO.File]::OpenRead($env:TEST_IMAGE)
+        try {
+          Write-Output 'locked'
+          for ($i=0; $i -lt 600; $i++) {
+            if ([IO.File]::Exists($env:TEST_RECOVERY)) { Start-Sleep -Milliseconds 400; exit 0 }
+            Start-Sleep -Milliseconds 50
+          }
+          exit 1
+        } finally { $handle.Dispose() }
+      `], { env: { ...env, TEST_IMAGE: exe, TEST_RECOVERY: path.join(profile, "updates", "recovery.json") } });
+      let output = "";
+      holder.stdout.on("data", (data) => (output += data));
+      holder.stderr.on("data", (data) => (output += data));
+      try {
+        await wait(() => {
+          if (holder.exitCode !== null) throw Error(output);
+          return output.includes("locked");
+        });
+        await install("install", "installed");
+        await wait(() => holder.exitCode !== null);
+        assert.equal(holder.exitCode, 0, output);
+      } finally {
+        if (holder.exitCode === null) holder.kill();
+      }
+    } else await install("install", "installed");
     assert.equal(hash(exe), newHash);
     assert.equal(fs.readFileSync(secret, "utf8"), "retained-account-fixture");
     const receipt = JSON.parse(fs.readFileSync(path.join(profile, "updates", "installed.json")));
@@ -134,7 +163,7 @@ async function install(action, expected) {
     fs.mkdirSync(installedMeta);
     run(["update", "stage", candidate, "--sha256", newHash]);
     if (process.platform === "win32") {
-      await install("install", "failed");
+      await install("install", "failed", /metadata failed; previous executable restored/);
     } else run(["update", "install", "--yes"], 2);
     assert.equal(hash(exe), oldHash, "metadata failure must restore previous executable");
     assert.equal(fs.readFileSync(secret, "utf8"), "retained-account-fixture");
@@ -144,17 +173,7 @@ async function install(action, expected) {
     fs.chmodSync(payload, 0o600);
     fs.appendFileSync(payload, "tampered");
     if (process.platform === "win32") {
-      run(["update", "install", "--yes"]);
-      await wait(() => {
-        try {
-          return (
-            JSON.parse(fs.readFileSync(path.join(profile, "updates", "result.json"))).status ===
-            "failed"
-          );
-        } catch {
-          return false;
-        }
-      });
+      await install("install", "failed", /Staged update changed/);
     } else run(["update", "install", "--yes"], 2);
     assert.equal(hash(exe), oldHash);
     assert.equal(fs.readFileSync(secret, "utf8"), "retained-account-fixture");

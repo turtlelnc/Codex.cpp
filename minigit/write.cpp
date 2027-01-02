@@ -1,6 +1,7 @@
 #include "write.h"
 #include "metadata_io.h"
 #include "pack.h"
+#include "shallow.h"
 #include "untracked.h"
 #include <algorithm>
 #include <charconv>
@@ -288,7 +289,7 @@ struct ReferenceLock {
   }
 };
 
-Files target_files(const Repository &repo, const std::string &commit_id) {
+Files target_files(const Repository &repo, const std::string &commit_id, bool initial = false) {
   auto root = commit_tree(repo, commit_id);
   if (!root)
     throw Error("Missing target commit");
@@ -312,7 +313,12 @@ Files target_files(const Repository &repo, const std::string &commit_id) {
       if (entry.mode == 0040000)
         self(self, entry.object_id, path + "/", depth + 1);
       else {
-        if (entry.mode != 0100644 && entry.mode != 0100755)
+        bool allowed = entry.mode == 0100644 || entry.mode == 0100755 ||
+                       (initial && entry.mode == 0160000);
+#ifndef _WIN32
+        allowed = allowed || (initial && entry.mode == 0120000);
+#endif
+        if (!allowed)
           throw Error("Target contains a linked or unsupported file");
         IndexEntry value{};
         value.path = path;
@@ -323,6 +329,35 @@ Files target_files(const Repository &repo, const std::string &commit_id) {
     }
   };
   walk(walk, *root, {}, 0);
+#ifndef _WIN32
+  // Resolve against the target tree, never against the host filesystem.
+  // Only leading parent steps are safe: "link/../x" can follow another link.
+  for (const auto &[path, entry] : result) {
+    if (entry.mode != 0120000)
+      continue;
+    const auto object = read_object(repo, entry.object_id);
+    if (!object || object->type != ObjectType::blob || object->data.empty() ||
+        object->data.size() > 4095 || object->data.find('\0') != std::string::npos)
+      throw Error("Invalid symbolic link target");
+    std::string_view target(object->data);
+    auto parent = fs::path(path).parent_path();
+    while (target.substr(0, 3) == "../") {
+      if (parent.empty())
+        throw Error("Symbolic link escapes checkout");
+      parent = parent.parent_path();
+      target.remove_prefix(3);
+    }
+    if (target.empty() || target.front() == '/' || target.find('\\') != target.npos)
+      throw Error("Expected relative symbolic link");
+    fs::path destination(target);
+    for (const auto &part : destination)
+      if (part == "..")
+        throw Error("Ambiguous symbolic link traversal");
+    const auto found = result.find((parent / destination).lexically_normal().generic_string());
+    if (found == result.end() || (found->second.mode != 0100644 && found->second.mode != 0100755))
+      throw Error("Symbolic link must point directly to a tracked regular file");
+  }
+#endif
   return result;
 }
 
@@ -426,12 +461,25 @@ public:
     } else if (old || errno != ENOENT) {
       throw Error("Worktree path changed");
     }
+    if (next && next->mode == 0160000) {
+      created.emplace_back(std::move(folder), leaf);
+      if (mkdirat(created.back().first->fd, leaf.c_str(), 0755) != 0) {
+        created.pop_back();
+        throw Error("Cannot create empty submodule directory");
+      }
+      return;
+    }
     const auto key = std::to_string(changes.size());
     changes.push_back({std::move(folder), leaf, old ? key + ".old" : "", next ? key + ".new" : ""});
     if (next) {
       auto object = read_object(repo, next->object_id);
       if (!object || object->type != ObjectType::blob)
         throw Error("Missing target blob");
+      if (next->mode == 0120000) {
+        if (symlinkat(object->data.c_str(), scratch->fd, changes.back().staged.c_str()) != 0)
+          throw Error("Cannot stage symbolic link");
+        return;
+      }
       Lock(*scratch, changes.back().staged).publish(object->data, false);
       if (fchmodat(scratch->fd, changes.back().staged.c_str(), next->mode == 0100755 ? 0755 : 0644, 0) < 0)
         throw Error("Cannot set worktree file mode");
@@ -484,7 +532,10 @@ void switch_tree(const Repository &repo, const Directory &git, Lock &index, Lock
     if (!current)
       missing.insert(path);
   }
-  auto after = target_files(repo, target);
+  // An initial checkout may create empty submodule directories. Never
+  // replace existing module worktrees or resolve URLs from .gitmodules.
+  const bool initial = hard && before.empty() && !repo.is_hosted() && !repo.head().object_id;
+  auto after = target_files(repo, target, initial);
   index.prepare(encode(after, repo.object_id_hex_size() / 2));
   ref.prepare(ref_value);
   WorktreeUpdate update(git, repo);
@@ -503,7 +554,8 @@ void switch_tree(const Repository &repo, const Directory &git, Lock &index, Lock
   update.finish();
 }
 
-bool ancestor(const Repository &repo, const std::string &wanted, const std::string &tip) {
+bool ancestor(const Repository &repo, const std::string &wanted, const std::string &tip,
+              const std::set<std::string> &boundary) {
   std::set<std::string> visited;
   std::vector<std::string> pending{tip};
   std::size_t bytes = 128 * 1024 * 1024;
@@ -520,6 +572,8 @@ bool ancestor(const Repository &repo, const std::string &wanted, const std::stri
     if (!object || object->type != ObjectType::commit || object->data.size() > bytes)
       throw Error("Invalid or oversized merge ancestry");
     bytes -= object->data.size();
+    if (boundary.count(id))
+      continue;
     std::string_view headers(object->data);
     const auto first = headers.find('\n');
     if (first == headers.npos)
@@ -589,9 +643,10 @@ void fast_forward(const Repository &repo, const std::string &target) {
       throw Error("Expected a local branch or commit ID");
     id = reference->value;
   }
-  if (ancestor(repo, id, *current.object_id))
+  const auto boundary = read_shallow(repo);
+  if (ancestor(repo, id, *current.object_id, boundary))
     return;
-  if (!ancestor(repo, *current.object_id, id))
+  if (!ancestor(repo, *current.object_id, id, boundary))
     throw Error("Merge is not a fast-forward");
   switch_tree(repo, git, index, *update.lock, id, id + "\n");
 }

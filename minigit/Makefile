@@ -14,6 +14,8 @@ packages := zlib
 cli := $(out)/main.o
 ifeq ($(HTTP),1)
 cli += $(out)/remote.o $(out)/transfer_pack.o
+cli += $(out)/ssh.o
+CPPFLAGS += -DMINIGIT_SSH=1
 packages += libcurl
 CPPFLAGS += -DMINIGIT_HTTP=1
 endif
@@ -46,6 +48,9 @@ interop: test
 	python3 merge_interop.py $(out)/minigit
 ifeq ($(HTTP),1)
 	python3 remote_interop.py $(out)/minigit
+ifneq ($(OS),Windows_NT)
+	python3 ssh_interop.py $(out)/minigit
+endif
 endif
 clean:
 	@test ! -L ../build-native && rm -rf ../build-native/minigit$(if $(filter 1,$(HTTP)),-http)

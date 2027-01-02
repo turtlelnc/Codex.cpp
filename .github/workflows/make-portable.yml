@@ -47,6 +47,19 @@ jobs:
       - name: Build Windows MiniGit
         shell: msys2 {0}
         run: make -C minigit -j2 LDFLAGS=-static
+      - name: Build network MiniGit and check Windows OpenSSH startup
+        shell: msys2 {0}
+        run: |
+          make -C minigit HTTP=1 -j2
+          python minigit/ssh_startup.py build-native/minigit-http/minigit.exe
+      - name: Verify authenticated Windows SSH transfers
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          python -m pip install asyncssh==2.26.0
+          $env:PATH += ";$env:MSYS2_ROOT\ucrt64\bin"
+          python minigit/ssh_authenticated.py build-native/minigit-http/minigit.exe
       - name: Verify Windows metadata writes against Git
         shell: pwsh
         run: python minigit/write_interop.py build-native/minigit/minigit.exe

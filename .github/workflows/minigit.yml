@@ -17,7 +17,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev zlib1g-dev libcurl4-openssl-dev git pkg-config python3
+          sudo apt-get install -y libssl-dev zlib1g-dev libcurl4-openssl-dev git pkg-config python3 openssh-server
       - name: Build standalone MiniGit and compare binary output without CMake
         run: make -C minigit -j2 interop
       - name: Build with strict warnings
@@ -26,3 +26,5 @@ jobs:
           cmake --build build/minigit --parallel 2
       - name: Compare with standard Git
         run: ctest --test-dir build/minigit --output-on-failure --no-tests=error
+      - name: Verify host keys and Git transfers against loopback OpenSSH
+        run: sh minigit/openssh_interop.sh build/minigit/minigit
