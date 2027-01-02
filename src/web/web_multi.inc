@@ -328,7 +328,10 @@ struct HostedService : Service {
               {
                 std::lock_guard<std::recursive_mutex> lock(application->mutex);
                 if (!application->busy) {
-                  require(application->error.empty(), application->error);
+                  if (application->task_cancelled)
+                    status = "cancelled";
+                  else
+                    require(application->error.empty(), application->error);
                   break;
                 }
               }
@@ -641,5 +644,5 @@ J HostedService::dispatch(const std::string &user, const J &request) {
     return application->rpc(request);
   }
   lock.unlock();
-  return application->rpc(request,personal || owner);
+  return application->rpc(request, personal || owner, user);
 }

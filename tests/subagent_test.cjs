@@ -231,6 +231,66 @@ async function wait(fn) {
   assert.equal(peak,1);
   for(const n of fan.agents.slice(1)) n.tools=[];
   fan.schedule='auto';
+  fan.workflows={interrupt:[{id:'review',type:'agent',agent:'left',retry:2,fallback:'right'}]};
+  await rpc('preferences_save',{agent_group:fan});
+  hold=true;
+  const cancelStart=calls.length;
+  await rpc('send',{text:'/workflow run interrupt sample',request_id:'cancel-workflow'});
+  await wait(async()=>{
+    snapshot=await rpc('snapshot');
+    running=snapshot.events.filter(e=>e.type==='task.state'&&e.payload.controllable).map(e=>e.payload);
+    return running.length===1 && calls.length>cancelStart;
+  });
+  await control('left','cancel');
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  hold=false;
+  const stopped=(await rpc('snapshot')).events;
+  assert.equal((await rpc('snapshot')).error,'Task stopped');
+  assert.deepEqual(calls.slice(cancelStart).map(c=>c.body.model),['left']);
+  assert.deepEqual(stopped.filter(e=>e.type==='task.state' && e.payload.agent==='review')
+    .map(e=>e.payload.status),['running','cancelled']);
+  assert.deepEqual(stopped.filter(e=>e.type==='turn.completed').map(e=>e.payload.status),['interrupted']);
+  await send('/workflow resume interrupt');
+  assert.deepEqual(calls.slice(cancelStart).map(c=>c.body.model),['left','left']);
+  // A parallel workflow needs every result. Unlike an ordinary batch, a
+  // cancelled branch must stop its peers and leave queued requests unsent.
+  for(const earlierFailure of [true,false]){
+    const firstPrompt=earlierFailure?'oversize-test':'hold-peer';
+    fan.workflows={interrupt:[{id:'pair',type:'parallel',tasks:[
+      {agent:'left',prompt:firstPrompt},{agent:'right',prompt:'cancel-me'},
+      {agent:'left',prompt:'queued'}
+    ]}]};
+    await rpc('preferences_save',{agent_group:fan});
+    hold=true;
+    const start=calls.length;
+    await rpc('send',{text:'/workflow run interrupt parallel',request_id:'cancel-parallel-'+earlierFailure});
+    await wait(async()=>{
+      snapshot=await rpc('snapshot');
+      const states=snapshot.events.filter(e=>e.type==='task.state').map(e=>e.payload);
+      running=states.filter(t=>t.controllable);
+      return running.length===2 && calls.length>=start+2 &&
+        (!earlierFailure || states.some(t=>t.agent==='left'&&t.status==='failed'));
+    });
+    if(!earlierFailure) await control('left','pause');
+    await control('right','cancel');
+    await wait(async()=> (await rpc('snapshot')).events.some(e=>e.type==='task.state' &&
+      e.payload.agent==='right' && e.payload.status==='cancelled'));
+    // No provider reply should be needed for the other in-flight request.
+    await wait(async()=>!(await rpc('snapshot')).busy);
+    hold=false;
+    const events=(await rpc('snapshot')).events;
+    assert.equal(calls.length-start,2,'queued work started after cancellation');
+    const tasks=events.filter(e=>e.type==='task.state').map(e=>e.payload);
+    const queued=tasks.filter(t=>t.status==='queued');
+    assert.equal(queued.length,3);
+    assert.deepEqual(queued.map(t=>tasks.filter(e=>e.id===t.id).at(-1).status),
+      [earlierFailure?'failed':'cancelled','cancelled','cancelled']);
+    assert.equal(tasks.findLast(t=>t.agent==='pair').status,'cancelled');
+    assert.deepEqual(events.filter(e=>e.type==='turn.completed').map(e=>e.payload.status),['interrupted']);
+  }
+  await rpc('send',{text:'/workflow resume interrupt',request_id:'resume-parallel'});
+  await wait(async()=>!(await rpc('snapshot')).busy);
+  assert.equal((await rpc('snapshot')).error,'');
   fan.workflows={overflow:[{id:'answer',type:'agent',agent:'left',
     prompt:'oversize-test',retry:1,fallback:'right'}]};
   await rpc('preferences_save',{agent_group:fan});

@@ -291,7 +291,13 @@ private:
     conversation.pending_images.clear();
     if (workflow) {
       agent_group::FlowRun flow{group, turn_policy, lead, {}};
-      auto answer = flow.run(user_prompt);
+      std::string answer;
+      try {
+        answer = flow.run(user_prompt);
+      } catch (const agent_group::FlowRun::Interrupted &) {
+        plugin_turn_status = "interrupted";
+        return 130;
+      }
       if (!session.record_item(json_dump(plugin_object(
               {{"role", plugin_string("assistant")}, {"content", plugin_string(answer)}}))) ||
           !session.append_transcript("\n[assistant final]\n" + answer + "\n"))
