@@ -91,9 +91,13 @@ struct FlowRun {
     int retries = step.get("retry") ? plugin_integer(step, "retry") : 0;
     auto fallback = text(step, "fallback");
     auto result = group.schedule(lead, {job}, policy).front();
-    while (result.exit_code == 2 && retries-- > 0 && !group.cancelled)
+    // A different agent may have a smaller prompt or larger context window.
+    // Repeating the same input cannot help, and no agent can bypass shared caps.
+    auto can_request = [&] { return !group.cancelled && group.remaining > 0 && group.input_left > 0; };
+    while (result.exit_code == 2 && retries-- > 0 && can_request())
       result = group.schedule(lead, {job}, policy).front();
-    if (result.exit_code == 2 && !fallback.empty() && !group.cancelled)
+    if ((result.exit_code == 2 || result.exit_code == Workflow::workflow_input_limit) &&
+        !fallback.empty() && can_request())
       result = group.schedule(lead, {{fallback, job.task, job.answer_limit}}, policy).front();
     return output(result);
   }

@@ -37,6 +37,8 @@ struct Workflow {
   std::optional<TuiRenderer> &tui;
   std::function<void(const FunctionCall &, const RuntimePolicy &)> prepare;
   int remaining = 32;
+  // Internal workflow outcome. Ordinary delegation keeps its public exit code.
+  static constexpr int workflow_input_limit = 3;
 
   Workflow(const ApiClient &api, ToolRouter &tools, Session &log, const Options &options,
            std::optional<TuiRenderer> &ui)
@@ -309,12 +311,13 @@ struct Workflow {
         reasoning += delta;
       };
       auto input = join_json_array(chat ? chat_history(history, prompt, true) : responses_history(history));
+      const int input_failure = answer_limit ? workflow_input_limit : 2;
       if (estimate_tokens(input) + estimate_tokens(tools) + (chat ? 0 : estimate_tokens(prompt)) + 256 >=
           ContextBudget{api.context_window, api.output_reserve}.input())
-        return {2, label + " context limit reached"};
+        return {input_failure, label + " context limit reached"};
       if (!reserve(metrics,
                    estimate_tokens(input) + estimate_tokens(tools) + (chat ? 0 : estimate_tokens(prompt))))
-        return {cancelled ? 130 : 2, label + " request or input budget exhausted"};
+        return {cancelled ? 130 : input_failure, label + " request or input budget exhausted"};
       auto response =
           chat ? api.call_chat(input, tools, error, {}, tick, !worker && bool(tui), collect)
                : api.call_responses(prompt, input, tools, error, {}, {}, tick, !worker && bool(tui));

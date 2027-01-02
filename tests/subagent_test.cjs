@@ -241,6 +241,20 @@ async function wait(fn) {
     ['left','right'].includes(e.payload.agent) && ['failed','completed'].includes(e.payload.status));
   assert.deepEqual(terminal.slice(-3).map(e=>[e.payload.agent,e.payload.status]),
     [['left','failed'],['left','failed'],['right','completed']]);
+  // Repeating an identical request cannot make it fit the remaining budget.
+  // The alternate agent has a smaller prompt and can still finish the step.
+  const limited=structuredClone(fan);
+  limited.input_budget='1500';
+  limited.agents.find(n=>n.id==='left').prompt='large prompt '.repeat(900);
+  limited.workflows={limited:[{id:'answer',type:'agent',agent:'left',retry:3,fallback:'right'}]};
+  await rpc('preferences_save',{agent_group:limited});
+  const limitedStart=calls.length;
+  await send('/workflow run limited sample');
+  assert.deepEqual(calls.slice(limitedStart).map(c=>c.body.model),['right']);
+  const budgetEvents=(await rpc('snapshot')).events.filter(e=>e.type==='task.state' &&
+    e.payload.agent==='left' && e.payload.status==='failed' && e.payload.requests===0 &&
+    e.payload.preview.includes('budget exhausted'));
+  assert.equal(budgetEvents.length,1);
   const flow=[
     {id:'check',type:'agent',agent:'left',prompt:'retry-test',retry:1},
     {id:'ok',type:'condition',from:'check',key:'approved',equals:true},
